@@ -21,7 +21,7 @@ using namespace vfd;
 // Items and texts
 // ---------------------------------------------------------------------------------------------------------------------
 
-enum Item : uint8_t { THEME, CLOCK, UNITS, LANG, BRIGHT, CITY, CYCLE, HOLIDAYS, NIGHT, SAVER, PAGES, HELP, WIFI, ABOUT, ITEM_COUNT };
+enum Item : uint8_t { THEME, CLOCK, UNITS, LANG, BRIGHT, CITY, CYCLE, HOLIDAYS, NIGHT, SAVER, PAGES, HELP, WIFI, ABOUT, POWER, ITEM_COUNT };
 
 struct ItemText {
   const char *en, *tr;            // in the list
@@ -43,6 +43,7 @@ static const ItemText ITEMS[ITEM_COUNT] = {
   { "HELP", "YARDIM", nullptr, nullptr },
   { "WI-FI", "WI-FI", nullptr, nullptr },
   { "ABOUT", "HAKKINDA", nullptr, nullptr },
+  { "POWER OFF", "GÜÇ KAPAT", nullptr, nullptr },
 };
 
 // The tutorial, one screen per page of it. Lines fit the panel (33 glyphs at size 2).
@@ -140,6 +141,7 @@ static int xmas = -1;       // holidays: 0 = by the date, 1 = always, 2 = never;
 
 static int city_idx = -1;          // city picked from the list, -1 = the saved one
 static uint32_t wifi_confirm_until = 0;  // "hold again to forget Wi-Fi" is waiting for the second hold until then
+static uint32_t power_confirm_until = 0;  // "tap again to power off" is waiting for the second tap until then
 static uint32_t city_save_at = 0;  // when to save it (stepping stopped), 0 = nothing pending
 
 enum class Look : uint8_t { Idle, Running, Found, Failed };
@@ -293,10 +295,11 @@ void SettingsUi_Tick()
 }
 
 static bool wifiConfirming() { return wifi_confirm_until && (int32_t)(wifi_confirm_until - millis()) > 0; }
+static bool powerConfirming() { return power_confirm_until && (int32_t)(power_confirm_until - millis()) > 0; }
 
 bool SettingsUi_Busy()
 {
-  return wifiConfirming() || look == Look::Running || ((look == Look::Found || look == Look::Failed) && millis() - look_done_ms < NOTE_MS + 200);
+  return wifiConfirming() || powerConfirming() || look == Look::Running || ((look == Look::Found || look == Look::Failed) && millis() - look_done_ms < NOTE_MS + 200);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -524,12 +527,19 @@ void SettingsUi_Draw()
       p[3] = host.c_str();
     }
     drawLines(L("ABOUT", "HAKKINDA"), p, 4, true);
+  } else if (sel == POWER) {
+    const char *p[3] = { L("TAP TWICE TO POWER OFF", "KAPATMAK İÇİN İKİ KEZ DOKUN"),
+                         L("BATTERY: THE BOARD TURNS OFF", "PİLDE: CİHAZ KAPANIR"),
+                         L("USB: ONLY THE SCREEN GOES OFF", "USB'DE: SADECE EKRAN KAPANIR") };
+    drawLines(L("POWER OFF", "GÜÇ KAPAT"), p, 3, true);
   } else {
     drawValue();
   }
   noClip();
   if (sel == WIFI && wifiConfirming()) {
     ClockFaces_Banner(L("HOLD AGAIN: FORGET WI-FI + SETUP", "TEKRAR BASILI TUT: WI-FI UNUT + KURULUM"));
+  } else if (sel == POWER && powerConfirming()) {
+    ClockFaces_Banner(L("TAP AGAIN: POWER OFF", "TEKRAR DOKUN: KAPAT"));
   }
 }
 
@@ -540,6 +550,7 @@ void SettingsUi_Draw()
 void SettingsUi_Step(int dir)
 {
   sel = constrain(sel + dir, 0, ITEM_COUNT - 1);
+  if (sel != POWER) power_confirm_until = 0;  // stepping away disarms Power off
 }
 
 // Same path as holding BOOT for 5 s: notice, then forget the network and open the setup portal.
@@ -561,6 +572,7 @@ void SettingsUi_Select(int item, int page)
 {
   sel = constrain(item, 0, ITEM_COUNT - 1);
   help_page = constrain(page, 0, HELP_COUNT - 1);
+  if (sel != POWER) power_confirm_until = 0;
 }
 
 void SettingsUi_Tap(int x, int y)
@@ -568,9 +580,20 @@ void SettingsUi_Tap(int x, int y)
   if (x < DIV_X + 8) {
     int r = constrain((y - ROW_Y + ROW_H / 4) / ROW_H, 0, ROWS - 1);
     sel = listTop() + r;
+    if (sel != POWER) power_confirm_until = 0;
     return;
   }
   if (sel == WIFI || sel == ABOUT) return;
+  if (sel == POWER) {
+    // Power off asks twice: the first tap in the panel arms it for 5 s, the second one does it.
+    if (powerConfirming()) {
+      power_confirm_until = 0;
+      board().powerOff();
+    } else {
+      power_confirm_until = millis() + 5000;
+    }
+    return;
+  }
   if (sel == HELP) {
     change(x < (PX0 + PX1) / 2 ? -1 : 1);
     return;

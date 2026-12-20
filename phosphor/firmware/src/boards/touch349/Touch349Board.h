@@ -78,6 +78,8 @@ class Touch349Board : public Board {
   const char *boardRevision() const override { return rev_info_; }
   // Speaker amplifier (TCA9554 EXIO7); called from the radio task.
   void setAmp(bool on);
+  // Settings > Power off: dark screen, then the battery latch opens (the same as holding PWR for 3 s).
+  bool powerOff() override;
 
  private:
   void initPanel();
@@ -93,7 +95,6 @@ class Touch349Board : public Board {
   void trackGesture(bool down, int x, int y, uint32_t now_ms);
   void checkButtons(uint32_t now_ms);
   void stepBrightness();
-  void powerOff();
   void setDuty(int pct);
   void fadeBacklight(int from_pct, int to_pct, int ms);
   // Shows a finished picture: adds the brightness overlay while it is up, unfolds it after power-on, stays dark while

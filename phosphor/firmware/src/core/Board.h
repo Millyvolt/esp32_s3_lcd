@@ -63,6 +63,9 @@ class Board {
   // Screen off/on without cutting power (backlight dark, nothing drawn). displayOn() is -1 without a control.
   virtual void setDisplayOn(bool on) {}
   virtual int displayOn() const { return -1; }
+  // Power off (on the 3.49 bar: dark screen and the battery latch opens; on USB power the board keeps running).
+  // True when the board did it; boards without a power control keep the default false.
+  virtual bool powerOff() { return false; }
 
   // A board that runs its own pages with touch navigation (the 3.49 bar as a desk gadget): home is the clock, the
   // board turns touches into page changes itself (keyDown() stays false), tick() runs every loop, and animated pages

@@ -377,13 +377,14 @@ void Touch349Board::setDisplayOn(bool on)
   display_on_ = false;
 }
 
-// PWR held: dark screen, then the battery latch opens. On battery the board is off once PWR is let go; on USB it keeps
-// running with the screen off and the next PWR tap wakes it.
-void Touch349Board::powerOff()
+// PWR held (or Settings > Power off): dark screen, then the battery latch opens. On battery the board is off once PWR
+// is let go; on USB it keeps running with the screen off and the next PWR tap or touch wakes it.
+bool Touch349Board::powerOff()
 {
   setDisplayOn(false);
   setPowerLatch(false);
   power_off_ms_ = millis();
+  return true;
 }
 
 static void fill565(uint16_t *buf, uint16_t color, int count)
