@@ -34,11 +34,21 @@ VERSION="${PHOSPHOR_VERSION:-$(git describe --tags --always 2>/dev/null || echo 
 
 command -v arduino-cli >/dev/null || { echo "arduino-cli not found: https://arduino.github.io/arduino-cli/"; exit 1; }
 
-# Library Manager install. It needs the network, and downloads.arduino.cc can answer 403 or be unreachable on some
-# networks. The libraries may already be in the sketchbook (installed by hand or by an earlier run), so a failure here
-# is only a warning: the compile below fails with a clear "library not found" error if one is really missing.
-arduino-cli lib install "U8g2@${U8G2_VERSION}" "WiFiManager@${WIFIMANAGER_VERSION}" "SensorLib@${SENSORLIB_VERSION}" ||
-  echo "Warning: arduino-cli lib install failed (offline or downloads.arduino.cc blocked); using the libraries already in the sketchbook"
+# Library Manager install, only for libraries missing from the sketchbook. downloads.arduino.cc can answer 403 or be
+# unreachable on some networks, and the U8g2 2.36.18 zip still says 2.36.17 in library.properties, so an exact version
+# check would try to download it again: presence by name is enough. A failed download is only a warning; the compile
+# below fails with a clear "library not found" error if one is really missing.
+INSTALLED="$(arduino-cli lib list 2>/dev/null || true)"
+MISSING=""
+for lib in U8g2 WiFiManager SensorLib; do
+  grep -qi "^${lib}[[:space:]]" <<<"$INSTALLED" || MISSING="$MISSING $lib"
+done
+if [[ -z "$MISSING" ]]; then
+  echo "Libraries: U8g2, WiFiManager and SensorLib already in the sketchbook"
+else
+  arduino-cli lib install "U8g2@${U8G2_VERSION}" "WiFiManager@${WIFIMANAGER_VERSION}" "SensorLib@${SENSORLIB_VERSION}" ||
+    echo "Warning: arduino-cli lib install failed (offline or downloads.arduino.cc blocked); using the libraries already in the sketchbook"
+fi
 
 arduino-cli compile --fqbn "$FQBN" \
   --libraries libraries \
