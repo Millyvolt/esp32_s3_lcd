@@ -1471,6 +1471,9 @@ void Gadget_Gesture(Gesture g, int x, int y)
     state.dirty = true;
     return;
   }
+  if (state.mode == Mode::Settings && SettingsUi_Modal() && g != Gesture::Tap) {
+    return;  // the password keyboard owns the screen: taps only, no page swipes and no hold
+  }
   if (state.mode == Mode::App && Apps_Gesture(g, x, y)) {  // an open app owns taps, holds and its own swipes
     state.dirty = true;
     return;
@@ -1660,6 +1663,28 @@ String Gadget_Command(const String &name, const String &arg)
     // settings page at item N (help page after a dot: "8.3"), for screenshots
     SettingsUi_Select(arg.toInt(), arg.indexOf('.') > 0 ? arg.substring(arg.indexOf('.') + 1).toInt() : 0);
     state.mode = Mode::Settings;
+  } else if (name == "wifi") {
+    // Settings > WI-FI from the API: scan | connect:<ssid> | connect:<ssid>|<password> | clear
+    if (arg == "scan") {
+      Net_WifiScanStart();
+    } else if (arg == "clear") {
+      Net_WifiClearResult();
+    } else if (arg.startsWith("connect:")) {
+      String want = arg.substring(8);
+      int bar = want.indexOf('|');
+      if (bar >= 0) {
+        Net_WifiConnectPassword(want.substring(0, bar), want.substring(bar + 1));
+      } else {
+        bool joined = false;
+        for (int i = 0; i < Net_WifiCount() && !joined; i++) {
+          if (Net_WifiSsid(i) == want) joined = Net_WifiConnect(i);
+        }
+        if (!joined) return "{\"error\":\"unknown network, or it needs a password: connect:<ssid>|<password>\"}";
+      }
+    } else {
+      return "{\"error\":\"scan|connect:<ssid>[|<password>]|clear\"}";
+    }
+    state.dirty = true;
   } else if (name == "snow") {
     // snow page: "globe" toggles the snow globe; "auto" | "on" | "off" = holiday lights; "sleigh" | "star" = now
     if (arg == "globe") Snowglobe_Hold();

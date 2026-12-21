@@ -725,6 +725,11 @@ bool Touch349Board::keyDown()
     } else if (touch_x0_ == -1000) {
       touching_ = down;
       if (!down) touch_x0_ = 0;
+    } else if (down && !touching_ && Net_SetupShowing()) {
+      // A tap on the setup screen puts the gadget back on; the portal keeps running in the background.
+      Net_DismissSetup();
+      touching_ = true;
+      touch_x0_ = touch_x_ = -1000;  // consume this touch: no gesture
     } else {
       trackGesture(down, x, y, now_ms);
     }

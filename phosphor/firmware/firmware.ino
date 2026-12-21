@@ -202,12 +202,13 @@ void setup()
   syncClockFromBuild();
   readSensors();
 
-  board().showNotice("Phosphor", "Connecting to Wi-Fi...");
+  // No boot screen: with a saved network Wi-Fi joins in the background and the gadget is on screen at once. Only an
+  // unconfigured board (or one after a Wi-Fi reset) opens the setup portal, and its own screen explains it.
   Net_Begin(false);
   // Audio starts in its own task: if a codec ever hangs, the screen, HTTP API and OTA keep working.
   xTaskCreatePinnedToCore(audioInitTask, "audio_init", 6144, nullptr, 3, nullptr, 0);
   Serial.printf("firmware %s on %s, name %s, last reset: %s\n", FW_VERSION, board().model(), state.name.c_str(), Watchdog_ResetReason());
-  Watchdog_Begin();  // after Wi-Fi setup, which may wait for someone at the portal
+  Watchdog_Begin();
 }
 
 void loop()

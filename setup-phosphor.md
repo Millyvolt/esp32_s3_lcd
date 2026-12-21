@@ -240,15 +240,23 @@ Frame times on screen are a compile flag. Add `-DPHOSPHOR_FRAME_DEBUG` to `DEFIN
 
 ## 9. First boot
 
-With no saved Wi-Fi, the panel shows a network such as `Phosphor-Setup-1A2B` and a QR code.
+With no saved Wi-Fi, the panel shows a network such as `Phosphor-Setup-1A2B` and a QR code. The setup portal is
+non-blocking: a tap on that screen puts the gadget back on while the access point stays open in the background.
 
 1. Join that network from a phone. There is no password. “No internet” is expected.
 2. If the setup page stays closed, turn off mobile data and open `http://192.168.4.1`.
 3. Pick the 2.4 GHz network, enter the password, set **Device name** to something short (`desk`), and save.
-4. Rejoin home Wi-Fi. Open `http://desk.local/settings`. If `.local` fails, use the IP shown in **Settings → Wi-Fi** on the board.
+4. Rejoin home Wi-Fi. Open `http://desk.local/settings`. If `.local` fails, use the IP shown in **Settings → Wi-Fi** on the board (tap the header of the network list for the IP and the QR code).
 5. Set city (weather and timezone come from Open-Meteo), language, clock, and radio there. Settings live in the FAT partition and survive restarts and app updates.
 
-Hold BOOT for 5 seconds to open the setup portal again.
+After that the board boots straight to the clock: it joins the saved network in the background and never opens the
+setup portal by itself (if the network is down, the gadget works offline and the board retries every 30 seconds).
+To change networks without a phone, open **Settings → WI-FI** on the board: it lists nearby networks (strongest
+first), a tap joins an open or remembered one, and a secured network without a remembered password opens an
+on-device keyboard (letters, capitals, digits and symbols). The last five joined networks are remembered in NVS.
+
+Hold BOOT for 5 seconds (or hold twice on the WI-FI item) to forget the saved Wi-Fi, clear the remembered networks,
+and open the setup portal again.
 
 ## 10. Day-to-day loop
 
@@ -270,6 +278,7 @@ curl http://desk.local/status
 | `POST /page` with `name=clock\|radio\|weather\|timer\|study\|...` | Show that page |
 | `POST /cmd` with `name=theme` `arg=vfd\|c64\|amiga\|atari` | Change the look |
 | `POST /cmd` with `name=app` `arg=fener\|blackjack\|runner\|...\|close` | Open or close an app |
+| `POST /cmd` with `name=wifi` `arg=scan\|connect:<ssid>[\|<password>]\|clear` | Scan for networks, or join one (same as tapping it in Settings → WI-FI) |
 | `GET /api/settings` | Settings as `key=value` lines |
 | `POST /api/settings` | Same body; header `X-Phosphor: 1` is required |
 | `POST /update` | App binary; header `X-Token: <OTA_TOKEN>` |
@@ -292,7 +301,7 @@ The script reads `OTA_TOKEN` from `firmware/secrets.h`, posts `build/firmware.in
 | Path | What it is |
 |---|---|
 | `firmware/firmware.ino` | `setup` / `loop`, clock sync from the compile timestamp, buttons |
-| `firmware/src/core/` | Wi-Fi portal, HTTP API, OTA, mDNS, audio wrapper, asset pack, Improv serial |
+| `firmware/src/core/` | Wi-Fi (background join, setup portal, scan and connect for Settings → WI-FI), HTTP API, OTA, mDNS, audio wrapper, asset pack, Improv serial |
 | `firmware/src/boards/touch349/` | This board: display, touch, buttons |
 | `firmware/src/boards/touch349/gadget/` | Pages, themes, games |
 | `firmware/src/hw/` | I2C and ADC |
@@ -350,7 +359,7 @@ Point the IDE’s library path at `libraries/` as well as `Documents\Arduino\lib
 | Upload says the port is busy | Quit `arduino-cli monitor` and any other serial program |
 | `./build.sh COM5` talks about OTA | Flash with `arduino-cli upload --port COM5` as in section 7 |
 | Compile error `Phosphor only supports the Waveshare...` | Build with `./build.sh`, which passes `-DBOARD_TOUCH349` |
-| Board never joins Wi-Fi | Use the 2.4 GHz network. Hold BOOT 5 seconds and repeat setup |
+| Board never joins Wi-Fi | Use the 2.4 GHz network. Open Settings → WI-FI on the board and tap the network (or hold BOOT 5 seconds and repeat setup) |
 | `desk.local` does not open | Same Wi-Fi as the board. Use the IP from Settings → Wi-Fi when `.local` does not resolve |
 | Scenes look like flat placeholders | The app is flashed and the asset pack is not. Write `build/assets.bin` at `0x910000` |
 | OTA returns 403 or asks for `OTA_TOKEN` | USB-flash a binary built with the same `secrets.h` token you are sending |

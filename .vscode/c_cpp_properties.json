@@ -1,0 +1,43 @@
+{
+  "configurations": [
+    {
+      "name": "ESP32-S3 (Phosphor)",
+      "includePath": [
+        "${workspaceFolder}/phosphor/firmware",
+        "${workspaceFolder}/phosphor/firmware/src",
+        "${workspaceFolder}/phosphor/libraries/**",
+        "C:/Users/Пользователь/Documents/Arduino/libraries/**",
+        "C:/Users/Пользователь/AppData/Local/Arduino15/packages/esp32/hardware/esp32/3.3.12/cores/esp32",
+        "C:/Users/Пользователь/AppData/Local/Arduino15/packages/esp32/hardware/esp32/3.3.12/variants/esp32s3",
+        "C:/Users/Пользователь/AppData/Local/Arduino15/packages/esp32/hardware/esp32/3.3.12/libraries/**",
+        "C:/Users/Пользователь/AppData/Local/Arduino15/packages/esp32/tools/esp32s3-libs/3.3.12/include/**",
+        "C:/Users/Пользователь/AppData/Local/Arduino15/packages/esp32/tools/esp32s3-libs/3.3.12/qio_opi/include/**"
+      ],
+      "defines": [
+        "BOARD_TOUCH349",
+        "AUDIO_NO_FLAC",
+        "AUDIO_NO_OPUS",
+        "AUDIO_NO_VORBIS",
+        "FW_VERSION=\"dev\"",
+        "ARDUINO=10607",
+        "ARDUINO_ARCH_ESP32",
+        "ARDUINO_BOARD=\"ESP32S3_DEV\"",
+        "ARDUINO_VARIANT=\"esp32s3\"",
+        "ARDUINO_PARTITION_app3M_fat9M_16MB",
+        "F_CPU=240000000L",
+        "ESP32=ESP32",
+        "BOARD_HAS_PSRAM",
+        "CORE_DEBUG_LEVEL=0",
+        "ARDUINO_RUNNING_CORE=1",
+        "ARDUINO_EVENT_RUNNING_CORE=1",
+        "ARDUINO_USB_MODE=1",
+        "ARDUINO_USB_CDC_ON_BOOT=1"
+      ],
+      "compilerPath": "C:/Users/Пользователь/AppData/Local/Arduino15/packages/esp32/tools/esp-x32/2601/bin/xtensa-esp32s3-elf-g++.exe",
+      "cStandard": "c17",
+      "cppStandard": "c++17",
+      "intelliSenseMode": "windows-gcc-x64"
+    }
+  ],
+  "version": 4
+}

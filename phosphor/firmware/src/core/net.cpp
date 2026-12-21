@@ -24,6 +24,7 @@
 #include <Update.h>
 #include <Preferences.h>
 #include <esp_mac.h>
+#include <esp_wifi.h>
 #include "net.h"
 #include "Board.h"
 #include "Assets.h"
@@ -460,6 +461,457 @@ static void syncTime()
   Serial.printf("RTC synced from NTP: %02d:%02d:%02d\n", t.tm_hour, t.tm_min, t.tm_sec);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Setup portal: first boot or after a Wi-Fi reset. Non-blocking: Net_Loop() serves it, the gadget stays usable.
+// ---------------------------------------------------------------------------------------------------------------------
+
+static WiFiManager *portal = nullptr;
+static WiFiManagerParameter *portal_name = nullptr;
+static bool portal_active = false;
+static bool setup_shown = false;  // the setup screen stays on the panel until tapped away or the portal closes
+
+// The network the WiFi driver has stored (the one WiFi.begin() joins and the setup portal saves to).
+static bool savedWifi(String &ssid, String &pass)
+{
+  wifi_config_t conf;
+  memset(&conf, 0, sizeof(conf));
+  ssid = "";
+  pass = "";
+  if (esp_wifi_get_config(WIFI_IF_STA, &conf) != ESP_OK) {
+    return false;
+  }
+  char key[33] = { 0 }, secret[65] = { 0 };
+  memcpy(key, conf.sta.ssid, sizeof(conf.sta.ssid));
+  memcpy(secret, conf.sta.password, sizeof(conf.sta.password));
+  ssid = key;
+  pass = secret;
+  return ssid.length() > 0;
+}
+
+static void startPortal(bool reset)
+{
+  if (portal_active || portal) {
+    return;
+  }
+  if (reset) {
+    WiFiManager wm;
+    wm.resetSettings();
+  }
+  portal = new WiFiManager();
+  portal_name = new WiFiManagerParameter("name", "Device name (e.g. desk)", state.name.c_str(), 31);
+  portal->addParameter(portal_name);
+  portal->setTitle("Setup");
+  portal->setHostname(state.name.c_str());
+  portal->setConnectTimeout(20);
+  portal->setConfigPortalTimeout(0);  // no saved network: stay open until someone sets it up
+  portal->setConfigPortalBlocking(false);
+  portal->setAPCallback([](WiFiManager *) {
+    setup_shown = true;
+    board().showSetup(apName().c_str());
+  });
+  portal_active = true;
+  portal->startConfigPortal(apName().c_str());
+  Serial.printf("setup portal: %s\n", apName().c_str());
+}
+
+// The portal closed: the phone saved a network (we are on it), or it was stopped after a join from the board.
+static void finishPortal()
+{
+  bool connected = Net_Connected();
+  portal_active = false;
+  if (setup_shown) {
+    setup_shown = false;
+    state.dirty = true;
+  }
+  if (!connected) {
+    Serial.println("setup portal closed, not configured");
+    return;
+  }
+  String name = sanitizeName(portal_name ? portal_name->getValue() : state.name);
+  if (name != state.name) {
+    prefs.putString("name", name);
+    board().showNotice("Saved", (name + ".local").c_str());
+    delay(1500);
+    ESP.restart();
+  }
+  startServices();
+}
+
+bool Net_PortalActive()
+{
+  return portal_active;
+}
+
+String Net_PortalName()
+{
+  return apName();
+}
+
+bool Net_SetupShowing()
+{
+  return portal_active && setup_shown;
+}
+
+void Net_DismissSetup()
+{
+  if (setup_shown) {
+    setup_shown = false;
+    state.dirty = true;
+  }
+}
+
+void Net_SetupDraw()
+{
+  if (Net_SetupShowing()) {
+    board().showSetup(apName().c_str());
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Settings > WI-FI: async scan, remembered passwords, joining
+// ---------------------------------------------------------------------------------------------------------------------
+
+struct ScannedAp {
+  char ssid[33];
+  int8_t rssi;
+  bool open;
+};
+
+static constexpr int WIFI_LIST_MAX = 20;
+static constexpr uint32_t WIFI_SCAN_TIMEOUT_MS = 12000;
+static constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;
+static constexpr int WIFI_KNOWN_MAX = 5;  // networks remembered in NVS (namespace "wifis")
+static const char *const WIFI_KNOWN_NS = "wifis";
+
+static ScannedAp wifi_aps[WIFI_LIST_MAX];
+static int wifi_ap_count = 0;
+static int8_t wifi_scan_state = -2;  // -1 scanning, -2 failed / none yet, >= 0 = networks from the last scan
+static uint32_t wifi_scan_ms = 0;
+static NetWifiState wifi_state = NET_WIFI_IDLE;
+static uint32_t wifi_state_ms = 0;
+static String wifi_target, wifi_target_pass;
+static String wifi_old_ssid, wifi_old_pass;  // what the driver held before the attempt (put back if it fails)
+
+// Entries: n0..n4, each [len ssid][ssid][len pass][pass] as raw bytes, latest last; "cnt" holds the count.
+static bool knownRead(int i, String &ssid, String &pass)
+{
+  Preferences p;
+  p.begin(WIFI_KNOWN_NS, true);
+  String key = "n" + String(i);
+  size_t len = p.getBytesLength(key.c_str());
+  uint8_t buf[2 + 32 + 63];
+  bool ok = len >= 2 && len <= sizeof(buf) && p.getBytes(key.c_str(), buf, (int)len) == (int)len;
+  p.end();
+  if (!ok) {
+    return false;
+  }
+  size_t n = buf[0];
+  if (n > 32 || 1 + n >= len) {
+    return false;
+  }
+  size_t m = buf[1 + n];
+  if (m > 63 || 2 + n + m != len) {
+    return false;
+  }
+  ssid = "";
+  pass = "";
+  for (size_t k = 0; k < n; k++) ssid += (char)buf[1 + k];
+  for (size_t k = 0; k < m; k++) pass += (char)buf[2 + n + k];
+  return true;
+}
+
+static void knownClear()
+{
+  Preferences p;
+  p.begin(WIFI_KNOWN_NS, false);
+  p.clear();
+  p.end();
+}
+
+static void knownSave(const String &ssid, const String &pass)
+{
+  if (!ssid.length()) {
+    return;
+  }
+  Preferences p;
+  p.begin(WIFI_KNOWN_NS, false);
+  int count = constrain((int)p.getUChar("cnt", 0), 0, WIFI_KNOWN_MAX);
+  p.end();
+  String ssids[WIFI_KNOWN_MAX], passes[WIFI_KNOWN_MAX];
+  int n = 0;
+  for (int i = 0; i < count; i++) {
+    String a, b;
+    if (knownRead(i, a, b) && n < WIFI_KNOWN_MAX) {
+      ssids[n] = a;
+      passes[n] = b;
+      n++;
+    }
+  }
+  int at = -1;
+  for (int i = 0; i < n; i++) {
+    if (ssids[i] == ssid) {
+      at = i;
+    }
+  }
+  if (at >= 0) {  // known already: new password, and move it to the end (most recently used)
+    for (int i = at; i < n - 1; i++) {
+      ssids[i] = ssids[i + 1];
+      passes[i] = passes[i + 1];
+    }
+    ssids[n - 1] = ssid;
+    passes[n - 1] = pass;
+  } else if (n < WIFI_KNOWN_MAX) {
+    ssids[n] = ssid;
+    passes[n] = pass;
+    n++;
+  } else {  // full: drop the least recently used
+    for (int i = 0; i < WIFI_KNOWN_MAX - 1; i++) {
+      ssids[i] = ssids[i + 1];
+      passes[i] = passes[i + 1];
+    }
+    ssids[WIFI_KNOWN_MAX - 1] = ssid;
+    passes[WIFI_KNOWN_MAX - 1] = pass;
+  }
+  p.begin(WIFI_KNOWN_NS, false);
+  for (int i = 0; i < WIFI_KNOWN_MAX; i++) {
+    String key = "n" + String(i);
+    if (i >= n) {
+      p.remove(key.c_str());
+      continue;
+    }
+    uint8_t buf[2 + 32 + 63];
+    size_t sl = min((size_t)ssids[i].length(), (size_t)32), pl = min((size_t)passes[i].length(), (size_t)63);
+    buf[0] = (uint8_t)sl;
+    memcpy(buf + 1, ssids[i].c_str(), sl);
+    buf[1 + sl] = (uint8_t)pl;
+    memcpy(buf + 2 + sl, passes[i].c_str(), pl);
+    p.putBytes(key.c_str(), buf, 2 + sl + pl);
+  }
+  p.putUChar("cnt", (uint8_t)n);
+  p.end();
+}
+
+static bool knownFind(const String &ssid, String &pass)
+{
+  Preferences p;
+  p.begin(WIFI_KNOWN_NS, true);
+  int count = constrain((int)p.getUChar("cnt", 0), 0, WIFI_KNOWN_MAX);
+  p.end();
+  for (int i = 0; i < count; i++) {
+    String a, b;
+    if (knownRead(i, a, b) && a == ssid) {
+      pass = b;
+      return true;
+    }
+  }
+  return false;
+}
+
+// The password that joins ssid without asking: open network, the network the driver has saved, or one remembered
+// here from an earlier tap. False when the keyboard has to ask.
+static bool passwordFor(const String &ssid, bool open, String &pass)
+{
+  pass = "";
+  if (open) {
+    return true;
+  }
+  String cur, cur_pass;
+  if (savedWifi(cur, cur_pass) && cur == ssid && cur_pass.length()) {
+    pass = cur_pass;
+    return true;
+  }
+  return knownFind(ssid, pass);
+}
+
+static void collectScan(int found)
+{
+  int count = 0;
+  for (int i = 0; i < found; i++) {
+    String name = WiFi.SSID(i);
+    if (!name.length()) {
+      continue;  // hidden network
+    }
+    int rssi = WiFi.RSSI(i);
+    bool open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    int at = -1;
+    for (int k = 0; k < count; k++) {
+      if (name.equals(wifi_aps[k].ssid)) {
+        at = k;
+        break;
+      }
+    }
+    if (at >= 0) {  // the same name on several access points: keep the strongest
+      if (rssi > wifi_aps[at].rssi) {
+        wifi_aps[at].rssi = (int8_t)constrain(rssi, -128, 0);
+      }
+      wifi_aps[at].open = wifi_aps[at].open && open;
+      continue;
+    }
+    if (count >= WIFI_LIST_MAX) {
+      continue;
+    }
+    ScannedAp &ap = wifi_aps[count++];
+    snprintf(ap.ssid, sizeof(ap.ssid), "%s", name.c_str());
+    ap.rssi = (int8_t)constrain(rssi, -128, 0);
+    ap.open = open;
+  }
+  for (int i = 1; i < count; i++) {  // strongest first
+    ScannedAp tmp = wifi_aps[i];
+    int j = i;
+    while (j > 0 && wifi_aps[j - 1].rssi < tmp.rssi) {
+      wifi_aps[j] = wifi_aps[j - 1];
+      j--;
+    }
+    wifi_aps[j] = tmp;
+  }
+  wifi_ap_count = count;
+  wifi_scan_state = (int8_t)min(count, 127);
+}
+
+void Net_WifiScanStart()
+{
+  if (portal_active || wifi_state == NET_WIFI_CONNECTING) {
+    return;
+  }
+  WiFi.scanDelete();
+  wifi_scan_state = -1;
+  wifi_scan_ms = millis();
+  if (WiFi.scanNetworks(true, false) == WIFI_SCAN_FAILED) {
+    wifi_scan_state = -2;
+  }
+}
+
+int Net_WifiScanState()
+{
+  return wifi_scan_state;
+}
+
+int Net_WifiCount()
+{
+  return wifi_ap_count;
+}
+
+String Net_WifiSsid(int i)
+{
+  return i >= 0 && i < wifi_ap_count ? String(wifi_aps[i].ssid) : String();
+}
+
+int Net_WifiRssi(int i)
+{
+  return i >= 0 && i < wifi_ap_count ? (int)wifi_aps[i].rssi : -127;
+}
+
+bool Net_WifiOpen(int i)
+{
+  return i >= 0 && i < wifi_ap_count && wifi_aps[i].open;
+}
+
+bool Net_WifiIsCurrent(int i)
+{
+  return i >= 0 && i < wifi_ap_count && Net_Connected() && WiFi.SSID() == wifi_aps[i].ssid;
+}
+
+static void wifiConnectNow(const String &ssid, const String &pass)
+{
+  savedWifi(wifi_old_ssid, wifi_old_pass);
+  wifi_target = ssid;
+  wifi_target_pass = pass;
+  wifi_state = NET_WIFI_CONNECTING;
+  wifi_state_ms = millis();
+  WiFi.persistent(true);  // the chosen network is what WiFi.begin() joins on the next boot
+  if (WiFi.status() == WL_CONNECTED) {
+    WiFi.disconnect(false, false);  // a fresh attempt, even for the network we are on
+  }
+  WiFi.begin(ssid.c_str(), pass.length() ? pass.c_str() : nullptr);
+  Serial.printf("wifi: joining %s...\n", ssid.c_str());
+  state.dirty = true;
+}
+
+bool Net_WifiConnect(int i)
+{
+  if (i < 0 || i >= wifi_ap_count) {
+    return false;
+  }
+  if (wifi_state == NET_WIFI_CONNECTING && wifi_target == wifi_aps[i].ssid) {
+    return true;  // already joining it
+  }
+  String pass;
+  if (!passwordFor(String(wifi_aps[i].ssid), wifi_aps[i].open, pass)) {
+    return false;
+  }
+  wifiConnectNow(String(wifi_aps[i].ssid), pass);
+  return true;
+}
+
+void Net_WifiConnectPassword(const String &ssid, const String &password)
+{
+  wifiConnectNow(ssid, password);
+}
+
+int Net_WifiConnectState()
+{
+  return (int)wifi_state;
+}
+
+bool Net_WifiConnectingTo(const String &ssid)
+{
+  return wifi_state == NET_WIFI_CONNECTING && wifi_target == ssid;
+}
+
+void Net_WifiClearResult()
+{
+  if (wifi_state != NET_WIFI_CONNECTING) {
+    wifi_state = NET_WIFI_IDLE;
+  }
+}
+
+bool Net_WifiBusy()
+{
+  return wifi_scan_state == -1 || wifi_state == NET_WIFI_CONNECTING;
+}
+
+void Net_WifiTick()
+{
+  if (wifi_scan_state == -1) {
+    int16_t found = WiFi.scanComplete();
+    if (found >= 0) {
+      collectScan(found);
+      WiFi.scanDelete();
+      state.dirty = true;
+    } else if (found == WIFI_SCAN_FAILED || millis() - wifi_scan_ms > WIFI_SCAN_TIMEOUT_MS) {
+      WiFi.scanDelete();
+      wifi_scan_state = -2;
+      state.dirty = true;
+    }
+  }
+  if (wifi_state != NET_WIFI_CONNECTING) {
+    return;
+  }
+  uint32_t waited = millis() - wifi_state_ms;
+  wl_status_t status = WiFi.status();
+  if (status == WL_CONNECTED && WiFi.SSID() == wifi_target) {
+    wifi_state = NET_WIFI_CONNECTED;
+    knownSave(wifi_target, wifi_target_pass);
+    Serial.printf("wifi: joined %s (%s)\n", wifi_target.c_str(), Net_Ip().c_str());
+    if (portal_active && portal) {
+      portal->stopConfigPortal();
+      finishPortal();
+    }
+    state.dirty = true;
+  } else if (waited > WIFI_CONNECT_TIMEOUT_MS || (status == WL_CONNECT_FAILED && waited > 2000) ||
+             (status == WL_NO_SSID_AVAIL && waited > 5000)) {
+    wifi_state = NET_WIFI_FAILED;
+    Serial.printf("wifi: could not join %s (status %d)\n", wifi_target.c_str(), (int)status);
+    // Put the previous network back so a typo does not cost the working connection.
+    if (wifi_old_ssid.length() && wifi_old_ssid != wifi_target) {
+      WiFi.begin(wifi_old_ssid.c_str(), wifi_old_pass.length() ? wifi_old_pass.c_str() : nullptr);
+    } else if (!wifi_old_ssid.length()) {
+      WiFi.disconnect(false, true);
+    }
+    state.dirty = true;
+  }
+}
+
 void Net_Begin(bool force_portal)
 {
   prefs.begin("rlcd", false);
@@ -468,50 +920,19 @@ void Net_Begin(bool force_portal)
   state.mode = Mode::Clock;
   state.image = (uint8_t *)ps_calloc(1, board().frameBytes());
 
+  WiFi.persistent(true);  // networks chosen on the board are kept for the next boot
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(state.name.c_str());
   WiFi.setAutoReconnect(true);
 
-  WiFiManager wm;
-  if (force_portal) {
-    wm.resetSettings();
-  }
-  WiFiManagerParameter name_param("name", "Device name (e.g. desk)", state.name.c_str(), 31);
-  wm.addParameter(&name_param);
-  wm.setTitle("Setup");
-  wm.setHostname(state.name.c_str());
-  wm.setConnectTimeout(20);
-  // Never configured: keep the portal open until someone sets it up.
-  // Configured but the network is down: give up after 3 minutes and keep retrying in the background.
-  wm.setConfigPortalTimeout(wm.getWiFiIsSaved() ? 180 : 0);
-  wm.setAPCallback([](WiFiManager *) {
-    board().showSetup(apName().c_str());
-  });
-  // The portal does not block: autoConnect returns as soon as it is up and the loop below serves it, so the web
-  // installer can still set the Wi-Fi over USB (Improv) while the portal is open.
-  wm.setConfigPortalBlocking(false);
-
-  bool connected = wm.autoConnect(apName().c_str());
-  while (!connected && wm.getConfigPortalActive()) {  // ends on a save, a timeout, or when Improv got us online
-    wm.process();
-    Improv_Poll();
-    if (Net_Connected() && !Improv_Busy()) {
-      wm.stopConfigPortal();
-      break;
-    }
-    delay(5);
-  }
-  connected = Net_Connected();
-
-  String name = sanitizeName(name_param.getValue());
-  if (name != state.name) {
-    prefs.putString("name", name);
-    board().showNotice("Saved", (name + ".local").c_str());
-    delay(1500);
-    ESP.restart();
-  }
-  if (connected) {
-    startServices();
+  String ssid, pass;
+  if (!force_portal && savedWifi(ssid, pass)) {
+    // Join the saved network in the background: no boot screen, no waiting; Net_Loop starts the services when it is up.
+    WiFi.begin();
+    Serial.printf("wifi: joining %s in the background\n", ssid.c_str());
+  } else {
+    // First setup, or Wi-Fi was reset: the phone portal is the way in, and its screen explains it.
+    startPortal(force_portal);
   }
   state.dirty = true;
 }
@@ -519,12 +940,19 @@ void Net_Begin(bool force_portal)
 void Net_Loop()
 {
   Improv_Poll();
+  if (portal_active && portal) {
+    bool joined = portal->process();
+    if (joined || !portal->getConfigPortalActive()) {
+      finishPortal();
+    }
+  }
+  Net_WifiTick();
   if (WiFi.status() == WL_CONNECTED) {
     if (!services_started) {
       startServices();
     }
     syncTime();
-  } else if (!Improv_Busy() && millis() - last_retry_ms > WIFI_RETRY_MS) {
+  } else if (!portal_active && !Improv_Busy() && !Net_WifiBusy() && millis() - last_retry_ms > WIFI_RETRY_MS) {
     last_retry_ms = millis();
     WiFi.begin();  // retries the saved network
   }
@@ -550,6 +978,7 @@ int Net_Rssi()
 
 void Net_ResetWifi()
 {
+  knownClear();
   WiFiManager wm;
   wm.resetSettings();
   ESP.restart();

@@ -291,7 +291,7 @@ footer p { margin: 0; }
       <li><img class="px" src="img/more-runner-amiga.png" width="640" height="172" alt="" loading="lazy"><b>Runner</b><span>Tap the top to jump, the bottom to duck. The scenery changes every 400 m.</span></li>
       <li><img class="px" src="img/more-tools-vfd.png" width="640" height="172" alt="" loading="lazy"><b>Tools</b><span>Spirit level, coin flip, box breathing, scoreboard and a screen lamp.</span></li>
       <li><img class="px" src="img/more-coin-amiga.png" width="640" height="172" alt="" loading="lazy"><b>Coin flip</b><span>Tap it or shake the board. It keeps count.</span></li>
-      <li><img class="px" src="img/more-settings-amiga.png" width="640" height="172" alt="" loading="lazy"><b>Settings on the board</b><span>Look, clock style, language, brightness, city, and a QR code that opens the rest on your phone.</span></li>
+      <li><img class="px" src="img/more-settings-amiga.png" width="640" height="172" alt="" loading="lazy"><b>Settings on the board</b><span>Look, clock style, language, brightness, city, and Wi-Fi: scan for networks and tap one to join (a keyboard takes the password), or open the QR code for the rest on your phone.</span></li>
     </ul>
   </section>
 
@@ -340,7 +340,7 @@ footer p { margin: 0; }
               Keep it or change it to something short like <b><code>desk</code></b>: this is the name you type in the next
               step.
               <div class="warn" style="margin:10px 0"><b>Write this name down.</b> You need it in the next step to reach
-              the settings. (Lost it later? <b>Settings &gt; Wi-Fi</b> on the board shows its IP address and a QR code.)</div></li>
+              the settings. (Lost it later? Tap the header of <b>Settings &gt; Wi-Fi</b> on the board: its IP address and a QR code.)</div></li>
             <li>tap <b>Save</b>. The board joins your Wi-Fi and shows the clock. Turn mobile data back on.</li>
           </ol></li>
         <li>With the phone back on your home Wi-Fi, open <code>http://&lt;your device name&gt;.local/settings</code> with the
@@ -361,14 +361,15 @@ footer p { margin: 0; }
           the new entry is the board.</dd>
 
         <dt>The board does not join my Wi-Fi</dt>
-        <dd>Most often a mistyped password: phones capitalise the first letter. Hold <b>BOOT</b> for 5 seconds and try again.
+        <dd>Most often a mistyped password: phones capitalise the first letter. Open <b>Settings &gt; Wi-Fi</b> on the board,
+          tap the network and type the password again (or hold <b>BOOT</b> for 5 seconds and try the setup again).
           The ESP32 also only works with <b>2.4 GHz</b> Wi-Fi: if your router has a separate 5 GHz network (often named
           "…-5G"), pick the other one.</dd>
 
         <dt>The setup Wi-Fi or setup page is gone</dt>
         <dd>Hold <b>BOOT</b> on the back for 5 seconds. The board forgets the saved Wi-Fi and shows
-          <code>Phosphor-Setup-…</code> again, until you finish the setup. (When a saved Wi-Fi fails, the board also opens the
-          setup by itself after a restart, but only for 3 minutes.)</dd>
+          <code>Phosphor-Setup-…</code> again, until you finish the setup. (A board that already has a saved network boots
+          straight to the clock: if that network is down it works offline and keeps retrying in the background.)</dd>
 
         <dt>The setup page does not open, or the browser shows normal websites</dt>
         <dd>The phone is using mobile data instead of the board's Wi-Fi. Turn off mobile data, check you are joined to
@@ -381,7 +382,7 @@ footer p { margin: 0; }
 
         <dt><code>desk.local</code> does not open</dt>
         <dd>The phone must be on the same Wi-Fi as the board. Some Android phones cannot open <code>.local</code> addresses:
-          use a computer, or the board's IP address from <b>Settings &gt; Wi-Fi</b> on the board
+          use a computer, or the board's IP address from the header of <b>Settings &gt; Wi-Fi</b> on the board
           (<code>http://192.168.x.x/settings</code>).</dd>
 
         <dt>A radio station does not play</dt>

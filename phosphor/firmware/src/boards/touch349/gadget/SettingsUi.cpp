@@ -152,6 +152,20 @@ static String look_city;
 static float look_lat = 0, look_lon = 0;
 static constexpr uint32_t NOTE_MS = 4000;  // "found" / "not found" stays this long
 
+// Wi-Fi item: the scan list, the current connection + QR, or the password keyboard.
+enum class WifiView : uint8_t { List, Info, Password };
+static WifiView wifi_view = WifiView::List;
+static int wifi_sel = 0;            // selected network in the list
+static bool wifi_on = false;        // the WI-FI item was on screen last tick
+static int wifi_last_state = 0;     // last Net_WifiConnectState() seen, for the outcome banner
+static uint32_t wifi_rescan_at = 0;  // next automatic rescan while the list is open
+static uint32_t wifi_note_until = 0;
+static String wifi_note;            // the line shown in the banner: joining, joined, could not join...
+static String wifi_pass_ssid;       // network the keyboard is typing for
+static String wifi_pass;            // typed password (kept after a failed attempt, cleared on success / leaving)
+static int wifi_plane = 0;          // keyboard: 0 = lower case, 1 = capitals, 2 = digits and symbols
+static constexpr uint32_t WIFI_RESCAN_MS = 30000;
+
 static void openPrefs()
 {
   if (prefs_open) return;
@@ -199,6 +213,45 @@ static void apply(const String &lines)
 {
   String err;
   if (!settings::apply(lines, err)) Serial.printf("settings: %s\n", err.c_str());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Wi-Fi: entering/leaving the item, notes. The list, the keyboard and the joins are further down with the drawing.
+// ---------------------------------------------------------------------------------------------------------------------
+
+static bool onWifiItem() { return state.mode == Mode::Settings && sel == WIFI; }
+
+static bool wifiNoteOn() { return wifi_note_until && (int32_t)(wifi_note_until - millis()) > 0; }
+
+static void wifiNote(const char *en, const char *tr, uint32_t ms)
+{
+  wifi_note = L(en, tr);
+  wifi_note_until = millis() + ms;
+  state.dirty = true;
+}
+
+static void wifiEnter()
+{
+  wifi_view = WifiView::List;
+  wifi_sel = 0;
+  wifi_plane = 0;
+  wifi_pass = "";
+  wifi_pass_ssid = "";
+  wifi_note_until = 0;
+  Net_WifiClearResult();
+  wifi_last_state = Net_WifiConnectState();
+  Net_WifiScanStart();
+  wifi_rescan_at = millis() + WIFI_RESCAN_MS;
+}
+
+static void wifiLeave()
+{
+  wifi_view = WifiView::List;
+  wifi_plane = 0;
+  wifi_pass = "";
+  wifi_pass_ssid = "";
+  wifi_note_until = 0;
+  Net_WifiClearResult();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -292,6 +345,37 @@ void SettingsUi_Tick()
     look_saved = true;
     apply(cityLine(look_city.c_str(), look_lat, look_lon));
   }
+
+  // Wi-Fi item: start/stop its view with the item, follow the join, rescan now and then.
+  bool on = onWifiItem();
+  if (on && !wifi_on) wifiEnter();
+  else if (!on && wifi_on) wifiLeave();
+  wifi_on = on;
+  if (wifi_note_until && (int32_t)(millis() - wifi_note_until) >= 0) {
+    wifi_note_until = 0;
+    state.dirty = true;
+  }
+  if (on) {
+    int cs = Net_WifiConnectState();
+    if (cs != wifi_last_state) {
+      wifi_last_state = cs;
+      if (cs == NET_WIFI_CONNECTED) {
+        wifi_pass = "";  // joined: the password is in NVS now
+        wifi_pass_ssid = "";
+        wifiNote("CONNECTED", "BAĞLANDI", 3000);
+      } else if (cs == NET_WIFI_FAILED) {
+        wifiNote("COULD NOT CONNECT", "BAĞLANAMADI", 4000);
+      }
+    }
+    int n = Net_WifiCount();
+    if (wifi_sel >= n) wifi_sel = max(0, n - 1);
+    if (wifi_view == WifiView::List && wifi_rescan_at && !Net_WifiBusy() && (int32_t)(millis() - wifi_rescan_at) >= 0) {
+      wifi_rescan_at = millis() + WIFI_RESCAN_MS;
+      Net_WifiScanStart();
+    }
+  } else {
+    wifi_last_state = 0;
+  }
 }
 
 static bool wifiConfirming() { return wifi_confirm_until && (int32_t)(wifi_confirm_until - millis()) > 0; }
@@ -299,7 +383,8 @@ static bool powerConfirming() { return power_confirm_until && (int32_t)(power_co
 
 bool SettingsUi_Busy()
 {
-  return wifiConfirming() || powerConfirming() || look == Look::Running || ((look == Look::Found || look == Look::Failed) && millis() - look_done_ms < NOTE_MS + 200);
+  return wifiConfirming() || powerConfirming() || look == Look::Running || ((look == Look::Found || look == Look::Failed) && millis() - look_done_ms < NOTE_MS + 200) ||
+         wifiNoteOn() || (onWifiItem() && Net_WifiBusy());
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -495,9 +580,361 @@ static void drawQr(const String &url)
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Wi-Fi views: the network list, the current connection with its QR code, and the password keyboard
+// ---------------------------------------------------------------------------------------------------------------------
+
+static constexpr int WIFI_ROW_Y = 40, WIFI_ROW_H = 30, WIFI_ROWS = 4;
+static constexpr int WIFI_SSID_X = PX0 + 42;
+static constexpr int WIFI_SSID_W = PX1 - WIFI_SSID_X - 44;  // room left before the signal bars
+
+static const char *const LOCK[] = { "..###..", ".#...#.", ".#...#.", "#######", "##...##", "##...##", "#######" };
+
+// Key glyphs the pixel fonts do not all carry (the C64/Amiga fonts have no '@', '&' or '^', the VFD font no '$' or
+// ';'), drawn as sprites so the keyboard looks the same in every theme.
+static const char *const G_AT[] = { ".###.", "#...#", "#.###", "#.#.#", "#.###", "#....", ".####" };
+static const char *const G_DOLLAR[] = { "..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#.." };
+static const char *const G_CARET[] = { "..#..", ".#.#.", "#...#", ".....", ".....", ".....", "....." };
+static const char *const G_AMP[] = { ".##..", "#..#.", "#.#..", ".#...", "#.#.#", "#..#.", ".##.#" };
+static const char *const G_SEMI[] = { ".....", "..#..", "..#..", ".....", "..#..", "..#..", ".#..." };
+
+static const char *const *keyGlyph(char c)
+{
+  switch (c) {
+    case '@': return G_AT;
+    case '$': return G_DOLLAR;
+    case '^': return G_CARET;
+    case '&': return G_AMP;
+    case ';': return G_SEMI;
+    default: return nullptr;
+  }
+}
+
+// Cuts s down to max_w pixels at pitch p, ending in "..".
+static String fitText(const String &s, int max_w, int p)
+{
+  if (textWidth(s.c_str(), p) <= max_w) {
+    return s;
+  }
+  String out = s;
+  while (out.length() > 1 && textWidth((out + "..").c_str(), p) > max_w) {
+    out.remove(out.length() - 1);
+  }
+  return out + "..";
+}
+
+// Three bars by signal strength, a dim outline for the ones it does not reach.
+static void drawBars(int x, int bottom, int rssi, uint16_t color)
+{
+  int bars = rssi > -60 ? 3 : rssi > -72 ? 2 : 1;
+  for (int i = 0; i < 3; i++) {
+    int h = 8 + i * 5, bx = x + i * 9;
+    if (i < bars) rect(bx, bottom - h, 6, h, color);
+    else frame(bx, bottom - h, 6, h, GHOST);
+  }
+}
+
+static int wifiTop()
+{
+  return constrain(wifi_sel - WIFI_ROWS / 2, 0, max(0, Net_WifiCount() - WIFI_ROWS));
+}
+
+// Header: title on the left, what the radio is doing on the right. Below: the networks, strongest first. The header
+// opens the current connection (IP and QR code for the settings page); tap a row to join; swipe up/down to walk
+// the list; an empty spot scans again.
+static void drawWifiList()
+{
+  const int n = Net_WifiCount();
+  const int scan = Net_WifiScanState();
+  text("WI-FI", PX0, 12, 2, HOT_INK);
+
+  String corner;
+  const Ink *ink = &DIM_INK;
+  if (Net_WifiConnectState() == NET_WIFI_CONNECTING) {
+    corner = L("CONNECTING...", "BAĞLANIYOR...");
+    ink = &HOT_INK;
+  } else if (scan == -1) {
+    corner = L("SCANNING...", "ARANIYOR...");
+    ink = &HOT_INK;
+  } else if (Net_Connected()) {
+    corner = fitText(WiFi.SSID(), PX1 - PX0 - textWidth("WI-FI", 2) - 16, 2);
+    ink = &LIT_INK;
+  } else if (Net_PortalActive()) {
+    corner = L("SETUP MODE", "KURULUM MODU");
+  } else if (scan == -2) {
+    corner = L("SCAN FAILED", "ARAMA BAŞARISIZ");
+  } else {
+    corner = L("NOT CONNECTED", "BAĞLI DEĞİL");
+  }
+  text(corner.c_str(), PX1 - textWidth(corner.c_str(), 2), 12, 2, *ink);
+
+  if (Net_PortalActive()) {  // the setup access point owns the radio: the phone is the way in
+    String ap = Net_PortalName();
+    const char *l1 = L("SETUP PORTAL OPEN", "KURULUM AĞI AÇIK"), *l2 = ap.c_str(), *l3 = L("JOIN FROM YOUR PHONE", "TELEFONLA KATIL");
+    text(l1, (PX0 + PX1 - textWidth(l1, 2)) / 2, 56, 2, LIT_INK);
+    text(l2, (PX0 + PX1 - textWidth(l2, 2)) / 2, 86, 2, HOT_INK);
+    text(l3, (PX0 + PX1 - textWidth(l3, 2)) / 2, 116, 2, DIM_INK);
+    return;
+  }
+
+  if (n == 0) {
+    const char *line = scan == -1 ? L("SCANNING...", "ARANIYOR...") : L("NO NETWORKS", "AĞ BULUNAMADI");
+    text(line, (PX0 + PX1 - textWidth(line, 2)) / 2, 76, 2, DIM_INK);
+    if (scan != -1) {
+      const char *hint = L("TAP: SCAN AGAIN", "DOKUN: YENİDEN ARA");
+      text(hint, (PX0 + PX1 - textWidth(hint, 2)) / 2, 112, 2, DIM_INK);
+    }
+    return;
+  }
+
+  int top = wifiTop();
+  for (int r = 0; r < WIFI_ROWS && top + r < n; r++) {
+    int i = top + r, y = WIFI_ROW_Y + r * WIFI_ROW_H;
+    bool chosen = i == wifi_sel, cur = Net_WifiIsCurrent(i), joining = Net_WifiConnectingTo(Net_WifiSsid(i));
+    if (chosen) sprite(ARROW, 7, PX0, y + 2, 2, HOT, true);
+    if (!Net_WifiOpen(i)) sprite(LOCK, 7, PX0 + 20, y + 3, 2, chosen ? HOT : cur ? LIT : DIM);
+    String name = fitText(Net_WifiSsid(i), WIFI_SSID_W, 2);
+    text(name.c_str(), WIFI_SSID_X, y + 2, 2, chosen || cur ? LIT_INK : DIM_INK);
+    drawBars(PX1 - 32, y + 22, Net_WifiRssi(i), cur || joining ? HOT : chosen ? LIT : DIM);
+  }
+  if (n > WIFI_ROWS) {  // where the window is in the list
+    rect(PX1 + 8, 12, 1, H - 24, GHOST);
+    int th = (H - 24) * WIFI_ROWS / n, ty = 12 + (H - 24) * top / n;
+    rect(PX1 + 7, ty, 3, th, DIM);
+  }
+}
+
+// The current connection as before: SSID, IP, signal and the QR code that opens the settings page on a phone.
+static void drawWifiInfo()
+{
+  String l[4];
+  bool up = WiFi.status() == WL_CONNECTED;
+  if (up) l[0] = WiFi.SSID();
+  else if (Net_PortalActive()) l[0] = Net_PortalName();
+  else l[0] = L("NOT CONNECTED", "BAĞLI DEĞİL");
+  if (up && l[0].length() > 17) l[0] = l[0].substring(0, 17);  // the QR code takes the right side
+  l[1] = up ? WiFi.localIP().toString() : String();
+  l[2] = up ? String(L("SIGNAL ", "SİNYAL ")) + WiFi.RSSI() + " DBM" : String();
+  l[3] = L("HOLD: NEW WI-FI", "TUT: YENİ WI-FI");
+  const char *p[4] = { l[0].c_str(), l[1].c_str(), l[2].c_str(), l[3].c_str() };
+  drawLines(up ? L("SCAN FOR SETTINGS", "AYARLAR İÇİN OKUT") : L("NETWORK", "AĞ"), p, 4, true, L("TAP: LIST", "DOKUN: LİSTE"));
+  if (up) drawQr("http://" + l[1] + "/settings");  // the IP: Android often cannot resolve .local
+}
+
+// ---- password keyboard (full screen) -----------------------------------------------------------------------------
+
+static constexpr int KB_FIELD_X = 12, KB_FIELD_Y = 20, KB_FIELD_H = 24;
+static constexpr int KB_ROW_Y = 48, KB_ROW_H = 26, KB_ROW_GAP = 3, KB_KEY_W = 58, KB_KEY_GAP = 4;
+static constexpr int KB_CTRL_Y = 136, KB_CTRL_H = 26, KB_CTRL_GAP = 6;
+static constexpr int KB_MIN_PASS = 8, KB_MAX_PASS = 63;  // WPA passphrase lengths
+
+// All three planes use the glyphs every theme font has (plus the sprites above), so no key shows up as '?'.
+static const char *const KB_ROWS[3][3] = {
+  { "qwertyuiop", "asdfghjkl", "zxcvbnm" },
+  { "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM" },
+  { "1234567890", "!@#$%^&*()", "-_=+.,?:;/" },
+};
+
+enum KbCtrl : uint8_t { KB_SHIFT, KB_PLANE, KB_SPACE, KB_DEL, KB_CANCEL, KB_OK };
+
+struct KbKeyDef {
+  uint8_t ctrl;
+  const char *en, *tr;
+  int w;
+};
+
+static const KbKeyDef KB_CTRL[] = {
+  { KB_SHIFT, "SHIFT", "SHIFT", 78 },
+  { KB_PLANE, "?123", "?123", 78 },
+  { KB_SPACE, "SPACE", "BOŞLUK", 92 },
+  { KB_DEL, "DEL", "SİL", 76 },
+  { KB_CANCEL, "CANCEL", "İPTAL", 104 },
+  { KB_OK, "CONNECT", "BAĞLAN", 104 },
+};
+static constexpr int KB_CTRL_COUNT = sizeof(KB_CTRL) / sizeof(KB_CTRL[0]);
+
+static int kbCtrlWidth()
+{
+  int w = 0;
+  for (int i = 0; i < KB_CTRL_COUNT; i++) {
+    w += KB_CTRL[i].w + (i ? KB_CTRL_GAP : 0);
+  }
+  return w;
+}
+
+static void drawKey(int x, int y, int w, int h, const char *label, bool hot, bool enabled = true)
+{
+  rect(x, y, w, h, GHOST);
+  frame(x, y, w, h, hot ? HOT : DIM);
+  const char *const *g = (label[0] && !label[1]) ? keyGlyph(label[0]) : nullptr;
+  if (g) {
+    sprite(g, 7, x + (w - 10) / 2, y + (h - 14) / 2, 2, !enabled ? DIM : hot ? HOT : LIT);
+  } else {
+    int tw = textWidth(label, 2);
+    text(label, x + (w - tw) / 2, y + (h - 14) / 2, 2, !enabled ? DIM_INK : hot ? HOT_INK : LIT_INK);
+  }
+}
+
+static void drawKeyboard()
+{
+  const char *title = L("WI-FI PASSWORD", "WI-FI ŞİFRESİ");
+  text(title, KB_FIELD_X, 2, 2, HOT_INK);
+  int title_end = KB_FIELD_X + textWidth(title, 2);
+  // The fonts are upper case only, so say which case the letters are in.
+  const char *mode = wifi_plane == 2 ? L("SYMBOLS", "SEMBOL") : wifi_plane == 1 ? L("UPPER", "BÜYÜK") : L("LOWER", "KÜÇÜK");
+  int mode_x = title_end + 14;
+  text(mode, mode_x, 2, 2, LIT_INK);
+  int name_x = mode_x + textWidth(mode, 2) + 14;
+  String name = fitText(wifi_pass_ssid, W - KB_FIELD_X - name_x, 2);
+  text(name.c_str(), W - KB_FIELD_X - textWidth(name.c_str(), 2), 2, 2, LIT_INK);
+
+  frame(KB_FIELD_X, KB_FIELD_Y, W - 2 * KB_FIELD_X, KB_FIELD_H, DIM);
+  if (!wifi_pass.length()) {
+    text(L("TYPE THE PASSWORD", "ŞİFREYİ YAZ"), KB_FIELD_X + 10, KB_FIELD_Y + 5, 2, DIM_INK);
+  } else {
+    int n = wifi_pass.length();
+    for (int k = 0; k < n; k++) rect(KB_FIELD_X + 12 + k * 8, KB_FIELD_Y + 9, 5, 5, LIT);
+    rect(KB_FIELD_X + 12 + n * 8, KB_FIELD_Y + 4, 2, KB_FIELD_H - 8, HOT);  // cursor
+  }
+
+  const char *const *rows = KB_ROWS[wifi_plane];
+  for (int r = 0; r < 3; r++) {
+    int n = strlen(rows[r]);
+    int row_w = n * KB_KEY_W + (n - 1) * KB_KEY_GAP;
+    int x0 = (W - row_w) / 2, y = KB_ROW_Y + r * (KB_ROW_H + KB_ROW_GAP);
+    for (int c = 0; c < n; c++) {
+      char label[2] = { rows[r][c], 0 };
+      drawKey(x0 + c * (KB_KEY_W + KB_KEY_GAP), y, KB_KEY_W, KB_ROW_H, label, false);
+    }
+  }
+
+  int x = (W - kbCtrlWidth()) / 2;
+  for (int i = 0; i < KB_CTRL_COUNT; i++) {
+    const KbKeyDef &k = KB_CTRL[i];
+    const char *label = k.ctrl == KB_PLANE ? (wifi_plane == 2 ? "ABC" : "?123") : L(k.en, k.tr);
+    bool enabled = !(k.ctrl == KB_SHIFT && wifi_plane == 2);  // no case in the symbol plane
+    drawKey(x, KB_CTRL_Y, k.w, KB_CTRL_H, label, enabled && (k.ctrl == KB_OK || k.ctrl == KB_CANCEL), enabled);
+    x += k.w + KB_CTRL_GAP;
+  }
+}
+
+// Touches in the keyboard view: a key adds its character, the controls edit or finish. Returns nothing.
+static void keyboardTap(int x, int y)
+{
+  char ch = 0;
+  int ctrl = -1;
+  if (y >= KB_ROW_Y && y < KB_ROW_Y + 3 * (KB_ROW_H + KB_ROW_GAP)) {
+    int r = (y - KB_ROW_Y) / (KB_ROW_H + KB_ROW_GAP);
+    int ry = KB_ROW_Y + r * (KB_ROW_H + KB_ROW_GAP);
+    if (y - ry < KB_ROW_H) {
+      const char *row = KB_ROWS[wifi_plane][r];
+      int n = strlen(row);
+      int row_w = n * KB_KEY_W + (n - 1) * KB_KEY_GAP;
+      int x0 = (W - row_w) / 2;
+      int c = (x - x0) / (KB_KEY_W + KB_KEY_GAP);
+      if (x >= x0 && c >= 0 && c < n && x - x0 - c * (KB_KEY_W + KB_KEY_GAP) < KB_KEY_W) {
+        ch = row[c];
+      }
+    }
+  } else if (y >= KB_CTRL_Y && y < KB_CTRL_Y + KB_CTRL_H) {
+    int cx = (W - kbCtrlWidth()) / 2;
+    for (int i = 0; i < KB_CTRL_COUNT; i++) {
+      if (x >= cx && x < cx + KB_CTRL[i].w) {
+        ctrl = KB_CTRL[i].ctrl;
+        break;
+      }
+      cx += KB_CTRL[i].w + KB_CTRL_GAP;
+    }
+  }
+
+  bool changed = true;
+  if (ctrl >= 0) {
+    switch (ctrl) {
+      case KB_SHIFT: if (wifi_plane < 2) wifi_plane = 1 - wifi_plane; break;
+      case KB_PLANE: wifi_plane = wifi_plane == 2 ? 0 : 2; break;
+      case KB_SPACE: if ((int)wifi_pass.length() < KB_MAX_PASS) wifi_pass += ' '; break;
+      case KB_DEL: if (wifi_pass.length()) wifi_pass.remove(wifi_pass.length() - 1); break;
+      case KB_CANCEL: wifi_view = WifiView::List; wifi_plane = 0; wifi_pass = ""; wifi_pass_ssid = ""; break;
+      case KB_OK:
+        if ((int)wifi_pass.length() < KB_MIN_PASS) {
+          wifiNote("PASSWORD: AT LEAST 8 CHARACTERS", "ŞİFRE EN AZ 8 KARAKTER", 2500);
+        } else {
+          Net_WifiConnectPassword(wifi_pass_ssid, wifi_pass);
+          wifi_view = WifiView::List;
+          wifi_plane = 0;
+        }
+        break;
+    }
+  } else if (ch) {
+    if ((int)wifi_pass.length() < KB_MAX_PASS) wifi_pass += ch;
+  } else {
+    changed = false;
+  }
+  if (changed) state.dirty = true;
+}
+
+static void openKeyboard(int i)
+{
+  String ssid = Net_WifiSsid(i);
+  if (wifi_pass_ssid != ssid) {  // a different network: start from an empty field
+    wifi_pass = "";
+    wifi_pass_ssid = ssid;
+  }
+  wifi_plane = 0;
+  wifi_view = WifiView::Password;
+  state.dirty = true;
+}
+
+// Touches in the list view: the header opens the current connection; a row joins (or asks for its password); an
+// empty spot (or an empty list) scans again.
+static void wifiListTap(int y)
+{
+  if (y < WIFI_ROW_Y) {
+    wifi_view = WifiView::Info;
+    state.dirty = true;
+    return;
+  }
+  int n = Net_WifiCount();
+  int r = (y - WIFI_ROW_Y) / WIFI_ROW_H;
+  int i = wifiTop() + r;
+  bool onRow = r >= 0 && r < WIFI_ROWS && i >= 0 && i < n && y - (WIFI_ROW_Y + r * WIFI_ROW_H) < WIFI_ROW_H;
+  if (Net_PortalActive() || !onRow) {
+    if (!Net_PortalActive() && Net_WifiScanState() != -1 && !Net_WifiBusy()) {
+      Net_WifiScanStart();
+      wifi_rescan_at = millis() + WIFI_RESCAN_MS;
+    }
+    return;
+  }
+  wifi_sel = i;
+  String ssid = Net_WifiSsid(i);
+  if (Net_WifiConnectingTo(ssid)) {
+    return;
+  }
+  if (Net_WifiIsCurrent(i)) {
+    wifiNote("ALREADY CONNECTED", "ZATEN BAĞLI", 1500);
+    return;
+  }
+  if (!Net_WifiConnect(i)) {
+    openKeyboard(i);  // no password known for it: type it
+  }
+  state.dirty = true;
+}
+
+bool SettingsUi_Modal()
+{
+  return sel == WIFI && wifi_view == WifiView::Password;
+}
+
 void SettingsUi_Draw()
 {
   clear();
+  if (SettingsUi_Modal()) {
+    drawKeyboard();  // the password keyboard needs the whole bar
+    if (wifiNoteOn()) {
+      ClockFaces_Banner(wifi_note);  // e.g. the password was too short to send
+    }
+    return;
+  }
   drawList();
   clip(PX0 - 4, 0, W, H);
   if (sel == HELP) {
@@ -506,16 +943,11 @@ void SettingsUi_Draw()
     snprintf(corner, sizeof(corner), "%d/%d", help_page + 1, HELP_COUNT);
     drawLines(L(h.title_en, h.title_tr), settings::tr() ? h.tr : h.en, 4, false, corner);
   } else if (sel == WIFI) {
-    String l[4];
-    bool up = WiFi.status() == WL_CONNECTED;
-    l[0] = up ? WiFi.SSID() : String(L("NOT CONNECTED", "BAĞLI DEĞİL"));
-    if (up && l[0].length() > 17) l[0] = l[0].substring(0, 17);  // the QR code takes the right side
-    l[1] = up ? WiFi.localIP().toString() : String();
-    l[2] = up ? String(L("SIGNAL ", "SİNYAL ")) + WiFi.RSSI() + " DBM" : String();
-    l[3] = L("HOLD: NEW WI-FI", "TUT: YENİ WI-FI");
-    const char *p[4] = { l[0].c_str(), l[1].c_str(), l[2].c_str(), l[3].c_str() };
-    drawLines(up ? L("SCAN FOR SETTINGS", "AYARLAR İÇİN OKUT") : L("NETWORK", "AĞ"), p, 4, true);
-    if (up) drawQr("http://" + l[1] + "/settings");  // the IP: Android often cannot resolve .local
+    if (wifi_view == WifiView::Info) {
+      drawWifiInfo();
+    } else {
+      drawWifiList();
+    }
   } else if (sel == ABOUT) {
     String host = state.name + ".local/settings";
     String news = String(L("NEW: ", "YENİ: ")) + UpdateCheck_Newer();
@@ -540,6 +972,8 @@ void SettingsUi_Draw()
     ClockFaces_Banner(L("HOLD AGAIN: FORGET WI-FI + SETUP", "TEKRAR BASILI TUT: WI-FI UNUT + KURULUM"));
   } else if (sel == POWER && powerConfirming()) {
     ClockFaces_Banner(L("TAP AGAIN: POWER OFF", "TEKRAR DOKUN: KAPAT"));
+  } else if (sel == WIFI && wifiNoteOn()) {
+    ClockFaces_Banner(wifi_note);
   }
 }
 
@@ -549,6 +983,20 @@ void SettingsUi_Draw()
 
 void SettingsUi_Step(int dir)
 {
+  if (sel == WIFI) {
+    if (wifi_view == WifiView::Password) return;
+    if (wifi_view == WifiView::Info) {
+      wifi_view = WifiView::List;
+      state.dirty = true;
+      return;
+    }
+    int n = Net_WifiCount();
+    if (n > 0) {  // walk the networks; tap the left column (or swipe sideways) to leave the item
+      wifi_sel = constrain(wifi_sel + dir, 0, n - 1);
+      state.dirty = true;
+      return;
+    }
+  }
   sel = constrain(sel + dir, 0, ITEM_COUNT - 1);
   if (sel != POWER) power_confirm_until = 0;  // stepping away disarms Power off
 }
@@ -556,7 +1004,7 @@ void SettingsUi_Step(int dir)
 // Same path as holding BOOT for 5 s: notice, then forget the network and open the setup portal.
 void SettingsUi_Hold()
 {
-  if (sel != WIFI) return;
+  if (sel != WIFI || wifi_view == WifiView::Password) return;
   if (!wifiConfirming()) {
     wifi_confirm_until = millis() + 5000;
     return;
@@ -570,20 +1018,39 @@ void SettingsUi_Hold()
 
 void SettingsUi_Select(int item, int page)
 {
+  int was = sel;
   sel = constrain(item, 0, ITEM_COUNT - 1);
   help_page = constrain(page, 0, HELP_COUNT - 1);
   if (sel != POWER) power_confirm_until = 0;
+  if (sel != WIFI || was != WIFI) wifi_view = WifiView::List;
 }
 
 void SettingsUi_Tap(int x, int y)
 {
+  if (SettingsUi_Modal()) {
+    keyboardTap(x, y);
+    return;
+  }
   if (x < DIV_X + 8) {
     int r = constrain((y - ROW_Y + ROW_H / 4) / ROW_H, 0, ROWS - 1);
     sel = listTop() + r;
     if (sel != POWER) power_confirm_until = 0;
     return;
   }
-  if (sel == WIFI || sel == ABOUT) return;
+  if (sel == WIFI) {
+    if (wifi_view == WifiView::Info) {
+      wifi_view = WifiView::List;
+      if (Net_WifiScanState() != -1 && !Net_WifiBusy() && !Net_PortalActive()) {
+        Net_WifiScanStart();
+        wifi_rescan_at = millis() + WIFI_RESCAN_MS;
+      }
+      state.dirty = true;
+    } else {
+      wifiListTap(y);
+    }
+    return;
+  }
+  if (sel == ABOUT) return;
   if (sel == POWER) {
     // Power off asks twice: the first tap in the panel arms it for 5 s, the second one does it.
     if (powerConfirming()) {

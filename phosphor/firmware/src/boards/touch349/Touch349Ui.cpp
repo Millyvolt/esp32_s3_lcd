@@ -258,6 +258,10 @@ static void drawMessagePage()
 
 void Touch349Board::render(const DateTime &now)
 {
+  if (Net_SetupShowing()) {
+    Net_SetupDraw();  // the setup portal is open: its screen stays until tapped away or the portal closes
+    return;
+  }
   if (Gadget_Draws(state.mode)) {
     Gadget_Render(now);
     pushCanvas();

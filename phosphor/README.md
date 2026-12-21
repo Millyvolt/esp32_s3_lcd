@@ -116,8 +116,11 @@ menu (in a game, from the pause or title screen).
 ![The Settings page, Amiga-style](media/screens/settings-amiga.png)
 
 The last page. Look, clock style, temperature unit, language (English or Turkish), brightness, city, auto page turn,
-holiday lights, night dimming, which pages show, help pages for every gesture, Wi-Fi (with a QR code that opens the
-settings page on your phone) and About (version, and a note when a newer one is out).
+holiday lights, night dimming, which pages show, help pages for every gesture, Wi-Fi and About (version, and a note
+when a newer one is out). **Settings > Wi-Fi** scans for nearby networks: tap one to join, and if it needs a password a
+keyboard opens on the bar to type it (the last five networks are remembered, so the next tap joins at once). Tap the
+header of that panel for the current connection, its IP address and the QR code that opens the settings page on your
+phone; hold twice to forget the network and open the setup portal again.
 
 ## Setup
 
@@ -132,7 +135,10 @@ V2; V1 is untested: see the note at the top) and a USB-C data cable.
    `http://192.168.4.1` in the browser (if you see a menu, tap **Configure WiFi**). Tap your
    home Wi-Fi (2.4 GHz), type its password, scroll down to **Device name** (prefilled as `phosphor-1a2b`, change it to
    something short like **`desk`**: this is the name you type in the next step) and tap **Save**. Write the name down.
-   (Lost it? **Settings > Wi-Fi** on the board shows its IP address and a QR code for the settings page.)
+   From then on the board goes straight to the clock at power-on and joins Wi-Fi in the background; the setup screen
+   only comes back when there is no saved network (hold BOOT for 5 s to open it again), and a tap on it puts the
+   gadget back on. (Lost the name or the IP address? **Settings > Wi-Fi** on the board: tap the header of the network
+   list for the IP address and a QR code for the settings page.)
 3. With the phone back on your home Wi-Fi (mobile data on again), open `http://<device name>.local/settings` with the
    name from step 2, for example `http://desk.local/settings`. If the phone cannot open `.local` addresses
    (some Android phones), use the board's IP address from **Settings > Wi-Fi**. There you set:
@@ -158,14 +164,16 @@ changes brightness (hold 5 s to forget Wi-Fi and open the setup again), RESET re
 
 - **No "USB JTAG/serial debug unit" in the port list:** try another cable (many only charge) or USB port. Still
   nothing: hold BOOT while plugging the cable in.
-- **The board does not join your Wi-Fi:** most often a mistyped password (phones capitalise the first letter); hold
-  BOOT for 5 seconds and try again. The ESP32 also only works with 2.4 GHz: pick the non-5G network if there are two.
+- **The board does not join your Wi-Fi:** most often a mistyped password (phones capitalise the first letter); open
+  **Settings > Wi-Fi** on the board, tap the network and retype it, or hold BOOT for 5 seconds and run the setup
+  again. The ESP32 also only works with 2.4 GHz: pick the non-5G network if there are two.
 - **The setup Wi-Fi or page is gone:** hold BOOT for 5 seconds. The board forgets the saved Wi-Fi and opens the setup
-  again until you finish it. (After a restart with a failing saved Wi-Fi it opens by itself, but only for 3 minutes.)
+  again until you finish it. (A board with a saved network never opens the setup by itself at power-on: if that
+  network is down it keeps retrying in the background and the gadget works offline.)
 - **The setup page does not open, or the browser shows normal websites:** the phone is on mobile data. Turn it off,
   stay joined to `Phosphor-Setup-…` ("no internet" is normal) and type `http://192.168.4.1` in the browser.
-- **Forgot the device name:** **Settings > Wi-Fi** on the board shows the IP address and a QR code for the settings
-  page. Your router's list of connected devices has it too.
+- **Forgot the device name:** tap the header of **Settings > Wi-Fi** on the board for the IP address and a QR code
+  for the settings page. Your router's list of connected devices has it too.
 - **`desk.local` does not open:** be on the same Wi-Fi as the board. Some Android phones cannot open `.local`: use a
   computer, or the board's IP address.
 - **A station does not play:** use Test on the settings page. MP3 and AAC streams are tested.
@@ -201,6 +209,7 @@ The main endpoints, plain HTTP on your local network (`GET /status` also tells y
 | `POST /cmd` `name=alarm arg=<HH:MM>\|on\|off\|daily\|weekdays\|days\|once\|snooze\|stop` | the alarm; `days` are the ones picked in the settings (`days=135` is Monday, Wednesday, Friday) |
 | `POST /cmd` `name=move arg=start\|pause\|reset\|skip` | the 25/5 movement reminder |
 | `POST /cmd` `name=theme arg=vfd\|c64\|amiga\|atari` | change the look |
+| `POST /cmd` `name=wifi arg=scan\|connect:<ssid>[\|<password>]\|clear` | scan for networks, or join one (a saved or open one needs no password) |
 | `POST /cmd` `name=app arg=fener\|blackjack\|runner\|level\|coin\|breathe\|score\|lamp\|close` | open an app or game, or close it |
 | `POST /text` `text=... title=... ttl=60` | show a message |
 | `GET/POST /api/settings` | the settings as `key=value` lines (POST needs the header `X-Phosphor: 1`) |
