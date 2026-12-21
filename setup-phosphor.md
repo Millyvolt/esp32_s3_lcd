@@ -253,10 +253,13 @@ After that the board boots straight to the clock: it joins the saved network in 
 setup portal by itself (if the network is down, the gadget works offline and the board retries every 30 seconds).
 To change networks without a phone, open **Settings → WI-FI** on the board: it lists nearby networks (strongest
 first), a tap joins an open or remembered one, and a secured network without a remembered password opens an
-on-device keyboard (letters, capitals, digits and symbols). The last five joined networks are remembered in NVS.
+on-device keyboard (letters, capitals, digits and symbols; tap the password field to show the typed characters).
+The last five joined networks are remembered in NVS; a check mark beside a name in the list means the board knows
+its password and the tap joins at once without the keyboard.
 
-Hold BOOT for 5 seconds (or hold twice on the WI-FI item) to forget the saved Wi-Fi, clear the remembered networks,
-and open the setup portal again.
+Hold BOOT for 5 seconds (or hold twice on the WI-FI item) to forget the saved Wi-Fi and open the setup portal again.
+The list on the board keeps working in setup mode and the remembered networks stay, so one tap reconnects to a known
+network; the setup access point stays up in the background for the phone.
 
 ## 10. Day-to-day loop
 
@@ -360,6 +363,7 @@ Point the IDE’s library path at `libraries/` as well as `Documents\Arduino\lib
 | `./build.sh COM5` talks about OTA | Flash with `arduino-cli upload --port COM5` as in section 7 |
 | Compile error `Phosphor only supports the Waveshare...` | Build with `./build.sh`, which passes `-DBOARD_TOUCH349` |
 | Board never joins Wi-Fi | Use the 2.4 GHz network. Open Settings → WI-FI on the board and tap the network (or hold BOOT 5 seconds and repeat setup) |
+| Your network is missing from the board's Wi-Fi list | The board scans 2.4 GHz only and skips hidden networks. Make sure the router's 2.4 GHz band is on and broadcasts its name (Keenetic: Wi-Fi networks › 2.4 GHz) |
 | `desk.local` does not open | Same Wi-Fi as the board. Use the IP from Settings → Wi-Fi when `.local` does not resolve |
 | Scenes look like flat placeholders | The app is flashed and the asset pack is not. Write `build/assets.bin` at `0x910000` |
 | OTA returns 403 or asks for `OTA_TOKEN` | USB-flash a binary built with the same `secrets.h` token you are sending |

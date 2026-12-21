@@ -118,9 +118,11 @@ menu (in a game, from the pause or title screen).
 The last page. Look, clock style, temperature unit, language (English or Turkish), brightness, city, auto page turn,
 holiday lights, night dimming, which pages show, help pages for every gesture, Wi-Fi and About (version, and a note
 when a newer one is out). **Settings > Wi-Fi** scans for nearby networks: tap one to join, and if it needs a password a
-keyboard opens on the bar to type it (the last five networks are remembered, so the next tap joins at once). Tap the
-header of that panel for the current connection, its IP address and the QR code that opens the settings page on your
-phone; hold twice to forget the network and open the setup portal again.
+keyboard opens on the bar to type it (tap the password field to show the characters, tap it again to hide them; the
+last five networks are remembered, so the next tap joins at once; a check mark beside a name means it joins on one
+tap without asking). Tap the header of that panel for the current connection, its IP address and the QR code that
+opens the settings page on your phone; hold twice to forget the network and open the setup portal again (the
+remembered networks stay, so a tap joins one of them again).
 
 ## Setup
 
@@ -167,9 +169,14 @@ changes brightness (hold 5 s to forget Wi-Fi and open the setup again), RESET re
 - **The board does not join your Wi-Fi:** most often a mistyped password (phones capitalise the first letter); open
   **Settings > Wi-Fi** on the board, tap the network and retype it, or hold BOOT for 5 seconds and run the setup
   again. The ESP32 also only works with 2.4 GHz: pick the non-5G network if there are two.
+- **Your network is not in the Wi-Fi list on the board:** the ESP32 scans 2.4 GHz only, and a hidden network is not
+  listed (it can still be joined once known, from the setup portal or with the device name in the installer). If the
+  router's 2.4 GHz band is switched off, or uses a different name than its 5 GHz band, only that name is missing —
+  check the router's Wi-Fi settings (Keenetic: Wi-Fi networks, 2.4 GHz and 5 GHz are set up separately).
 - **The setup Wi-Fi or page is gone:** hold BOOT for 5 seconds. The board forgets the saved Wi-Fi and opens the setup
-  again until you finish it. (A board with a saved network never opens the setup by itself at power-on: if that
-  network is down it keeps retrying in the background and the gadget works offline.)
+  again until you finish it (the networks remembered for one-tap joining stay, and the setup mode Wi-Fi list on the
+  board still works). (A board with a saved network never opens the setup by itself at power-on: if that network is
+  down it keeps retrying in the background and the gadget works offline.)
 - **The setup page does not open, or the browser shows normal websites:** the phone is on mobile data. Turn it off,
   stay joined to `Phosphor-Setup-…` ("no internet" is normal) and type `http://192.168.4.1` in the browser.
 - **Forgot the device name:** tap the header of **Settings > Wi-Fi** on the board for the IP address and a QR code

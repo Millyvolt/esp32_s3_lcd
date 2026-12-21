@@ -66,8 +66,8 @@ void rect(int x, int y, int w, int h, uint16_t color);
 void frame(int x, int y, int w, int h, uint16_t color);  // 1 px outline
 
 // Text in the current font: every font cell is a d x d dot at pitch p (5x7 VFD font: glyphs advance 6 p). UTF-8 in;
-// lower case is shown as upper case, Turkish letters keep their accents, other accented letters lose them. Returns the
-// end x.
+// lower case has its own glyphs (in the VFD font they sit on rows 2-6, with descenders on row 6), Turkish letters
+// keep their accents, other accented letters lose them. Returns the end x.
 int text(const char *s, int x, int y, int p, int d, const Ink &ink);
 inline int text(const char *s, int x, int y, int p, const Ink &ink) { return text(s, x, y, p, p, ink); }
 int textWidth(const char *s, int p);

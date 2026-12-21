@@ -9,7 +9,7 @@ void Net_Loop();
 bool Net_Connected();
 String Net_Ip();
 int Net_Rssi();
-// Forgets Wi-Fi credentials (and the networks remembered on the board) and restarts into the setup portal.
+// Forgets the saved Wi-Fi network (the networks remembered on the board stay) and restarts into the setup portal.
 void Net_ResetWifi();
 // POSIX TZ string, e.g. "<+03>-3"; kept in NVS for the next boot, the RTC is resynced.
 void Net_SetTimezone(const char *posix_tz);
@@ -25,13 +25,14 @@ void Net_SetupDraw();     // paints the setup screen again (wake from screen off
 // Settings > WI-FI: an asynchronous scan, the network list, remembered passwords and connecting.
 enum NetWifiState : uint8_t { NET_WIFI_IDLE = 0, NET_WIFI_CONNECTING, NET_WIFI_CONNECTED, NET_WIFI_FAILED };
 
-void Net_WifiScanStart();  // async scan (ignored while the setup portal is open or a join is running)
+void Net_WifiScanStart();  // async scan (ignored while a join is running)
 int Net_WifiScanState();   // -1 scanning, -2 failed / none yet, else the number of networks listed below
 int Net_WifiCount();       // networks in the last finished scan, strongest first
 String Net_WifiSsid(int i);
 int Net_WifiRssi(int i);
 bool Net_WifiOpen(int i);
 bool Net_WifiIsCurrent(int i);  // the network the board is on now
+bool Net_WifiRemembered(int i);  // joins with one tap: open, the saved network, or a password remembered on the board
 bool Net_WifiConnect(int i);    // false = needs a password (Net_WifiConnectPassword) or the row is invalid
 void Net_WifiConnectPassword(const String &ssid, const String &password);
 int Net_WifiConnectState();   // NetWifiState of the last or running attempt

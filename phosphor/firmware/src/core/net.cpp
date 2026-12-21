@@ -620,14 +620,6 @@ static bool knownRead(int i, String &ssid, String &pass)
   return true;
 }
 
-static void knownClear()
-{
-  Preferences p;
-  p.begin(WIFI_KNOWN_NS, false);
-  p.clear();
-  p.end();
-}
-
 static void knownSave(const String &ssid, const String &pass)
 {
   if (!ssid.length()) {
@@ -766,12 +758,18 @@ static void collectScan(int found)
   }
   wifi_ap_count = count;
   wifi_scan_state = (int8_t)min(count, 127);
+  Serial.printf("wifi: scan found %d networks\n", count);
 }
 
 void Net_WifiScanStart()
 {
-  if (portal_active || wifi_state == NET_WIFI_CONNECTING) {
+  if (wifi_state == NET_WIFI_CONNECTING) {
     return;
+  }
+  if (portal_active && !(WiFi.getMode() & WIFI_STA)) {
+    // The setup portal runs AP-only; a scan (or a join) from the board needs the station side back. AP+STA keeps
+    // the setup access point up, so the phone can stay on it.
+    WiFi.enableSTA(true);
   }
   WiFi.scanDelete();
   wifi_scan_state = -1;
@@ -825,6 +823,15 @@ static void wifiConnectNow(const String &ssid, const String &pass)
   WiFi.begin(ssid.c_str(), pass.length() ? pass.c_str() : nullptr);
   Serial.printf("wifi: joining %s...\n", ssid.c_str());
   state.dirty = true;
+}
+
+bool Net_WifiRemembered(int i)
+{
+  if (i < 0 || i >= wifi_ap_count) {
+    return false;
+  }
+  String pass;
+  return passwordFor(String(wifi_aps[i].ssid), wifi_aps[i].open, pass);
 }
 
 bool Net_WifiConnect(int i)
@@ -924,11 +931,26 @@ void Net_Begin(bool force_portal)
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(state.name.c_str());
   WiFi.setAutoReconnect(true);
+  // ESP-IDF's world-safe default is country "01", channels 1-11 only, and an unconnected station does not know the
+  // router's country. A 2.4 GHz router on channel 12 or 13 would then be missing from the scan list (seen when the
+  // board is connected, gone after a Wi-Fi reset, since the country falls back while it is not joined). An ETSI
+  // country (1-13) with 802.11d keeps the AP's own country when connected and covers 1-13 for scans otherwise.
+  esp_err_t country_err = esp_wifi_set_country_code("DE", true);
+  Serial.printf("wifi: country DE (%s)\n", esp_err_to_name(country_err));
+  // With the setup SoftAP up, a scan only listens ~30 ms on the "home" channel (its own channel) between the other
+  // channels: too short to hear a router that broadcasts on the same channel, so it would be missing from the list
+  // after a Wi-Fi reset. Use the driver's maximum (150 ms) there; harmless when the station is connected.
+  wifi_scan_default_params_t scan_params;
+  if (esp_wifi_get_scan_parameters(&scan_params) == ESP_OK) {
+    scan_params.home_chan_dwell_time = 150;
+    esp_wifi_set_scan_parameters(&scan_params);
+  }
 
   String ssid, pass;
   if (!force_portal && savedWifi(ssid, pass)) {
     // Join the saved network in the background: no boot screen, no waiting; Net_Loop starts the services when it is up.
     WiFi.begin();
+    knownSave(ssid, pass);  // remembered for one-tap joining, even if this network is forgotten later
     Serial.printf("wifi: joining %s in the background\n", ssid.c_str());
   } else {
     // First setup, or Wi-Fi was reset: the phone portal is the way in, and its screen explains it.
@@ -943,6 +965,11 @@ void Net_Loop()
   if (portal_active && portal) {
     bool joined = portal->process();
     if (joined || !portal->getConfigPortalActive()) {
+      finishPortal();
+    } else if (Net_Connected() && !Improv_Busy()) {
+      // Joining happened outside the portal's own page (Improv over USB, or a join from the board's list): the portal
+      // is done, and its web server must go so the gadget's HTTP API can take port 80.
+      portal->stopConfigPortal();
       finishPortal();
     }
   }
@@ -978,7 +1005,8 @@ int Net_Rssi()
 
 void Net_ResetWifi()
 {
-  knownClear();
+  // Forgets the network the driver holds (the board stops joining it and opens the setup portal); the networks
+  // remembered in "wifis" stay, so one tap in Settings > WI-FI joins a known one again.
   WiFiManager wm;
   wm.resetSettings();
   ESP.restart();

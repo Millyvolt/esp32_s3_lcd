@@ -163,6 +163,7 @@ static uint32_t wifi_note_until = 0;
 static String wifi_note;            // the line shown in the banner: joining, joined, could not join...
 static String wifi_pass_ssid;       // network the keyboard is typing for
 static String wifi_pass;            // typed password (kept after a failed attempt, cleared on success / leaving)
+static bool wifi_pass_show = false; // tap the password field: show the typed characters instead of dots
 static int wifi_plane = 0;          // keyboard: 0 = lower case, 1 = capitals, 2 = digits and symbols
 static constexpr uint32_t WIFI_RESCAN_MS = 30000;
 
@@ -237,6 +238,7 @@ static void wifiEnter()
   wifi_plane = 0;
   wifi_pass = "";
   wifi_pass_ssid = "";
+  wifi_pass_show = false;
   wifi_note_until = 0;
   Net_WifiClearResult();
   wifi_last_state = Net_WifiConnectState();
@@ -250,6 +252,7 @@ static void wifiLeave()
   wifi_plane = 0;
   wifi_pass = "";
   wifi_pass_ssid = "";
+  wifi_pass_show = false;
   wifi_note_until = 0;
   Net_WifiClearResult();
 }
@@ -362,6 +365,7 @@ void SettingsUi_Tick()
       if (cs == NET_WIFI_CONNECTED) {
         wifi_pass = "";  // joined: the password is in NVS now
         wifi_pass_ssid = "";
+        wifi_pass_show = false;
         wifiNote("CONNECTED", "BAĞLANDI", 3000);
       } else if (cs == NET_WIFI_FAILED) {
         wifiNote("COULD NOT CONNECT", "BAĞLANAMADI", 4000);
@@ -586,9 +590,11 @@ static void drawQr(const String &url)
 
 static constexpr int WIFI_ROW_Y = 40, WIFI_ROW_H = 30, WIFI_ROWS = 4;
 static constexpr int WIFI_SSID_X = PX0 + 42;
-static constexpr int WIFI_SSID_W = PX1 - WIFI_SSID_X - 44;  // room left before the signal bars
+static constexpr int WIFI_SSID_W = PX1 - WIFI_SSID_X - 60;  // room left before the one-tap mark and the signal bars
 
 static const char *const LOCK[] = { "..###..", ".#...#.", ".#...#.", "#######", "##...##", "##...##", "#######" };
+// Beside a network whose password the board knows (open, saved, or remembered): it joins on a single tap.
+static const char *const CHECK[] = { "....#", "...#.", "#.#..", ".#...", "....." };
 
 // Key glyphs the pixel fonts do not all carry (the C64/Amiga fonts have no '@', '&' or '^', the VFD font no '$' or
 // ';'), drawn as sprites so the keyboard looks the same in every theme.
@@ -668,15 +674,6 @@ static void drawWifiList()
   }
   text(corner.c_str(), PX1 - textWidth(corner.c_str(), 2), 12, 2, *ink);
 
-  if (Net_PortalActive()) {  // the setup access point owns the radio: the phone is the way in
-    String ap = Net_PortalName();
-    const char *l1 = L("SETUP PORTAL OPEN", "KURULUM AĞI AÇIK"), *l2 = ap.c_str(), *l3 = L("JOIN FROM YOUR PHONE", "TELEFONLA KATIL");
-    text(l1, (PX0 + PX1 - textWidth(l1, 2)) / 2, 56, 2, LIT_INK);
-    text(l2, (PX0 + PX1 - textWidth(l2, 2)) / 2, 86, 2, HOT_INK);
-    text(l3, (PX0 + PX1 - textWidth(l3, 2)) / 2, 116, 2, DIM_INK);
-    return;
-  }
-
   if (n == 0) {
     const char *line = scan == -1 ? L("SCANNING...", "ARANIYOR...") : L("NO NETWORKS", "AĞ BULUNAMADI");
     text(line, (PX0 + PX1 - textWidth(line, 2)) / 2, 76, 2, DIM_INK);
@@ -695,6 +692,7 @@ static void drawWifiList()
     if (!Net_WifiOpen(i)) sprite(LOCK, 7, PX0 + 20, y + 3, 2, chosen ? HOT : cur ? LIT : DIM);
     String name = fitText(Net_WifiSsid(i), WIFI_SSID_W, 2);
     text(name.c_str(), WIFI_SSID_X, y + 2, 2, chosen || cur ? LIT_INK : DIM_INK);
+    if (Net_WifiRemembered(i)) sprite(CHECK, 5, PX1 - 48, y + 4, 2, chosen ? HOT : LIT);
     drawBars(PX1 - 32, y + 22, Net_WifiRssi(i), cur || joining ? HOT : chosen ? LIT : DIM);
   }
   if (n > WIFI_ROWS) {  // where the window is in the list
@@ -780,7 +778,7 @@ static void drawKeyboard()
   const char *title = L("WI-FI PASSWORD", "WI-FI ŞİFRESİ");
   text(title, KB_FIELD_X, 2, 2, HOT_INK);
   int title_end = KB_FIELD_X + textWidth(title, 2);
-  // The fonts are upper case only, so say which case the letters are in.
+  // Say which case the letter keys type: lower case, capitals, or digits and symbols.
   const char *mode = wifi_plane == 2 ? L("SYMBOLS", "SEMBOL") : wifi_plane == 1 ? L("UPPER", "BÜYÜK") : L("LOWER", "KÜÇÜK");
   int mode_x = title_end + 14;
   text(mode, mode_x, 2, 2, LIT_INK);
@@ -789,12 +787,38 @@ static void drawKeyboard()
   text(name.c_str(), W - KB_FIELD_X - textWidth(name.c_str(), 2), 2, 2, LIT_INK);
 
   frame(KB_FIELD_X, KB_FIELD_Y, W - 2 * KB_FIELD_X, KB_FIELD_H, DIM);
+  // The right end of the field says what a tap on it does; the dots (or the characters themselves) stay left of it.
+  const char *hint = wifi_pass_show ? L("HIDE", "GİZLE") : L("SHOW", "GÖSTER");
+  int hint_x = W - KB_FIELD_X - 8 - textWidth(hint, 2);
+  int room = hint_x - (KB_FIELD_X + 12) - 6;  // room for the dots or characters before the hint
+  int inner_y = KB_FIELD_Y + (KB_FIELD_H - 14) / 2;  // the glyph rows at pitch 2
+  text(hint, hint_x, inner_y, 2, DIM_INK);
   if (!wifi_pass.length()) {
-    text(L("TYPE THE PASSWORD", "ŞİFREYİ YAZ"), KB_FIELD_X + 10, KB_FIELD_Y + 5, 2, DIM_INK);
-  } else {
+    text(L("TYPE THE PASSWORD", "ŞİFREYİ YAZ"), KB_FIELD_X + 10, inner_y, 2, DIM_INK);
+  } else if (!wifi_pass_show) {
     int n = wifi_pass.length();
-    for (int k = 0; k < n; k++) rect(KB_FIELD_X + 12 + k * 8, KB_FIELD_Y + 9, 5, 5, LIT);
-    rect(KB_FIELD_X + 12 + n * 8, KB_FIELD_Y + 4, 2, KB_FIELD_H - 8, HOT);  // cursor
+    int pitch = n > 1 && (n - 1) * 8 > room ? max(4, room / n) : 8;
+    for (int k = 0; k < n; k++) rect(KB_FIELD_X + 12 + k * pitch, KB_FIELD_Y + 9, 5, 5, LIT);
+    rect(KB_FIELD_X + 12 + n * pitch, KB_FIELD_Y + 4, 2, KB_FIELD_H - 8, HOT);  // cursor
+  } else {
+    // The characters as typed; when they do not all fit, the newest ones (the end of the password) are shown.
+    const Font &f = *style().font;
+    int adv = f.adv * 2;
+    int n = wifi_pass.length();
+    int from = max(0, n - max(1, room / adv));
+    int x = KB_FIELD_X + 12;
+    for (int k = from; k < n; k++) {
+      char c = wifi_pass[k];
+      const char *const *g = keyGlyph(c);
+      if (g) {
+        sprite(g, 7, x + (adv - 10) / 2, inner_y, 2, LIT);
+      } else if (c != ' ') {  // a space is just the gap it leaves
+        char label[2] = { c, 0 };
+        text(label, x, inner_y, 2, LIT_INK);
+      }
+      x += adv;
+    }
+    rect(x, KB_FIELD_Y + 4, 2, KB_FIELD_H - 8, HOT);  // cursor
   }
 
   const char *const *rows = KB_ROWS[wifi_plane];
@@ -821,6 +845,11 @@ static void drawKeyboard()
 // Touches in the keyboard view: a key adds its character, the controls edit or finish. Returns nothing.
 static void keyboardTap(int x, int y)
 {
+  if (x >= KB_FIELD_X && x < W - KB_FIELD_X && y >= KB_FIELD_Y && y < KB_FIELD_Y + KB_FIELD_H) {
+    wifi_pass_show = !wifi_pass_show;  // a tap on the field: show what was typed, or hide it again
+    state.dirty = true;
+    return;
+  }
   char ch = 0;
   int ctrl = -1;
   if (y >= KB_ROW_Y && y < KB_ROW_Y + 3 * (KB_ROW_H + KB_ROW_GAP)) {
@@ -854,7 +883,13 @@ static void keyboardTap(int x, int y)
       case KB_PLANE: wifi_plane = wifi_plane == 2 ? 0 : 2; break;
       case KB_SPACE: if ((int)wifi_pass.length() < KB_MAX_PASS) wifi_pass += ' '; break;
       case KB_DEL: if (wifi_pass.length()) wifi_pass.remove(wifi_pass.length() - 1); break;
-      case KB_CANCEL: wifi_view = WifiView::List; wifi_plane = 0; wifi_pass = ""; wifi_pass_ssid = ""; break;
+      case KB_CANCEL:
+        wifi_view = WifiView::List;
+        wifi_plane = 0;
+        wifi_pass_show = false;
+        wifi_pass = "";
+        wifi_pass_ssid = "";
+        break;
       case KB_OK:
         if ((int)wifi_pass.length() < KB_MIN_PASS) {
           wifiNote("PASSWORD: AT LEAST 8 CHARACTERS", "ŞİFRE EN AZ 8 KARAKTER", 2500);
@@ -862,6 +897,7 @@ static void keyboardTap(int x, int y)
           Net_WifiConnectPassword(wifi_pass_ssid, wifi_pass);
           wifi_view = WifiView::List;
           wifi_plane = 0;
+          wifi_pass_show = false;
         }
         break;
     }
@@ -881,6 +917,7 @@ static void openKeyboard(int i)
     wifi_pass_ssid = ssid;
   }
   wifi_plane = 0;
+  wifi_pass_show = false;
   wifi_view = WifiView::Password;
   state.dirty = true;
 }
@@ -898,8 +935,8 @@ static void wifiListTap(int y)
   int r = (y - WIFI_ROW_Y) / WIFI_ROW_H;
   int i = wifiTop() + r;
   bool onRow = r >= 0 && r < WIFI_ROWS && i >= 0 && i < n && y - (WIFI_ROW_Y + r * WIFI_ROW_H) < WIFI_ROW_H;
-  if (Net_PortalActive() || !onRow) {
-    if (!Net_PortalActive() && Net_WifiScanState() != -1 && !Net_WifiBusy()) {
+  if (!onRow) {
+    if (Net_WifiScanState() != -1 && !Net_WifiBusy()) {
       Net_WifiScanStart();
       wifi_rescan_at = millis() + WIFI_RESCAN_MS;
     }
@@ -1040,7 +1077,7 @@ void SettingsUi_Tap(int x, int y)
   if (sel == WIFI) {
     if (wifi_view == WifiView::Info) {
       wifi_view = WifiView::List;
-      if (Net_WifiScanState() != -1 && !Net_WifiBusy() && !Net_PortalActive()) {
+      if (Net_WifiScanState() != -1 && !Net_WifiBusy()) {
         Net_WifiScanStart();
         wifi_rescan_at = millis() + WIFI_RESCAN_MS;
       }

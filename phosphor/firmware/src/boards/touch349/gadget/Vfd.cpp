@@ -89,12 +89,9 @@ struct Resolved {
   uint8_t bot;  // accent dots one row below
 };
 
-// Maps a code point onto a glyph of the font: upper case, Turkish accents kept, other accents dropped.
+// Maps a code point onto a glyph of the font: case kept, Turkish accents kept, other accents dropped.
 static Resolved resolve(uint32_t cp)
 {
-  if (cp >= 'a' && cp <= 'z') {
-    cp -= 32;
-  }
   switch (cp) {
     case 0x11E: case 0x11F: return { 'G', 0x0E, 0 };  // Ğ ğ
     case 0xDC: case 0xFC: return { 'U', 0x0A, 0 };    // Ü ü
@@ -111,7 +108,9 @@ static Resolved resolve(uint32_t cp)
     case 0xDF: return { 'S', 0, 0 };
   }
   if (cp >= 0xC0 && cp <= 0xFF) {
-    static const char LATIN1[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsAAAAAAACEEEEIIIIDNOOOOO/OUUUUYTY";
+    // Upper case accented letters fall back to their upper case base, lower case ones to the lower case base.
+    static const char LATIN1[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTs"
+                                 "aaaaaaaceeeeiiiidnooooo/ouuuuyty";
     char c = LATIN1[cp - 0xC0];
     return { (uint32_t)c, 0, 0 };
   }
